@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import storyData from './data/stories.json'
+import type { Story } from './types/script'
+import { useTeleprompterSync, type SharedTeleprompterState } from './realtime/useTeleprompterSync'
 import type { RealtimeState, Story } from './types/script'
 import { ScriptEditor, ScriptText } from './components/ScriptText'
 import './components/ScriptText.css'
@@ -198,191 +200,27 @@ function App() {
   const [classificationSaved, setClassificationSaved] = useState(true)
   const [operatorOverride, setOperatorOverride] = useState(false)
   const presenterTextRef = useRef<HTMLDivElement>(null)
-  const scrollSyncTimer = useRef<number | null>(null)
-  const stateSyncTimerRef = useRef<number | null>(null)
-  const socketRef = useRef<WebSocket | null>(null)
-  const remoteStateRef = useRef<string | null>(null)
-  const welcomeReceivedRef = useRef(false)
-  const localChangesPendingRef = useRef(false)
-  const latestStateRef = useRef<RealtimeState>({
-    selectedStory,
-    pageIndex,
-    scrollPosition,
-    paused,
-    speed,
-    fontSize,
-    editorialStories,
-    operatorOverride,
-    readingPreferences: preferences
+  const sessionId = useMemo(() => new URLSearchParams(window.location.search).get('session') || 'demo', [])
+  const realtime = useTeleprompterSync({
+    sessionId,
+    state: { selectedStory, pageIndex, paused, speed, fontSize, editorialStories, operatorOverride },
+    onRemoteState: (remote: SharedTeleprompterState) => {
+      if (Array.isArray(remote.editorialStories) && remote.editorialStories.length > 0) {
+        setEditorialStories(remote.editorialStories as Story[])
+        const safeStoryIndex = Math.min(remote.selectedStory, remote.editorialStories.length - 1)
+        const remoteStory = remote.editorialStories[safeStoryIndex] as Story
+        setSelectedStory(safeStoryIndex)
+        setPageIndex(Math.min(remote.pageIndex, Math.max(0, remoteStory.pages.length - 1)))
+      } else {
+        setSelectedStory(remote.selectedStory)
+        setPageIndex(remote.pageIndex)
+      }
+      setPaused(remote.paused)
+      setSpeed(remote.speed)
+      setFontSize(remote.fontSize)
+      setOperatorOverride(remote.operatorOverride)
+    },
   })
-
-  useEffect(() => () => {
-    const recorder = mediaRecorderRef.current
-    if (recorder) {
-      recorder.ondataavailable = null
-      recorder.onstop = null
-      recorder.onerror = null
-      if (recorder.state !== 'inactive') recorder.stop()
-    }
-    mediaStreamRef.current?.getTracks().forEach(track => track.stop())
-    liveTranscribingRef.current = false
-    if (liveStopTimerRef.current !== null) window.clearTimeout(liveStopTimerRef.current)
-    liveAudioProcessorRef.current?.disconnect()
-    liveAudioSourceRef.current?.disconnect()
-    liveAudioGainRef.current?.disconnect()
-    liveAudioStreamRef.current?.getTracks().forEach(track => track.stop())
-    const liveAudioContext = liveAudioContextRef.current
-    if (liveAudioContext && liveAudioContext.state !== 'closed') {
-      void liveAudioContext.close().catch(error => console.error('Falha ao encerrar o áudio em tempo real.', error))
-    }
-    liveTranscriptionSocketRef.current?.close()
-  }, [])
-
-  function applyRemoteState(state: RealtimeState) {
-    if (!Array.isArray(state.editorialStories) || state.editorialStories.length === 0) {
-      console.error('O backend enviou um espelho vazio ou inválido.')
-      return
-    }
-    const safeStoryIndex = Math.min(Math.max(state.selectedStory, 0), state.editorialStories.length - 1)
-    const storyPages = state.editorialStories[safeStoryIndex]?.pages ?? []
-    const safePageIndex = storyPages.length
-      ? Math.min(Math.max(state.pageIndex, 0), storyPages.length - 1)
-      : 0
-    const normalizedState = {
-      ...state,
-      selectedStory: safeStoryIndex,
-      pageIndex: safePageIndex,
-      scrollPosition: Math.min(1, Math.max(0, state.scrollPosition ?? 0))
-    }
-    remoteStateRef.current = JSON.stringify(normalizedState)
-    setEditorialStories(normalizedState.editorialStories)
-    setSelectedStory(safeStoryIndex)
-    setPageIndex(safePageIndex)
-    setScrollPosition(normalizedState.scrollPosition)
-    setPaused(normalizedState.paused)
-    setSpeed(normalizedState.speed)
-    setFontSize(normalizedState.fontSize)
-    setOperatorOverride(normalizedState.operatorOverride)
-    setPreferences({ ...DEFAULT_PREFERENCES, ...normalizedState.readingPreferences })
-    setClassificationSaved(true)
-  }
-
-  function sendCommand(command: string, args: Record<string, number> = {}) {
-    const socket = socketRef.current
-    if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'command', command, ...args, clientId: 'teleprompter-front' }))
-    }
-  }
-
-  useEffect(() => {
-    let reconnectTimer: number | undefined
-    let disposed = false
-
-    function connect() {
-      if (disposed) return
-      setBackendStatus('connecting')
-      const socketUrl = new URL(`/ws/${encodeURIComponent(SESSION_ID)}`, API_URL)
-      socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:'
-      const socket = new WebSocket(socketUrl)
-      socketRef.current = socket
-
-      socket.onopen = () => {
-        welcomeReceivedRef.current = false
-        setBackendStatus('connected')
-      }
-      socket.onmessage = event => {
-        let message: { type?: string; state?: RealtimeState }
-        try {
-          message = JSON.parse(event.data) as typeof message
-        } catch {
-          console.error('Resposta inválida recebida do backend.')
-          return
-        }
-
-        if (message.type === 'welcome') {
-          welcomeReceivedRef.current = true
-          if (localChangesPendingRef.current || !message.state) sendState(socket)
-          else applyRemoteState(message.state)
-        } else if ((message.type === 'state' || message.type === 'command') && message.state) {
-          applyRemoteState(message.state)
-        }
-      }
-      socket.onclose = () => {
-        if (socketRef.current === socket) socketRef.current = null
-        welcomeReceivedRef.current = false
-        if (disposed) return
-        setBackendStatus('disconnected')
-        reconnectTimer = window.setTimeout(connect, 2000)
-      }
-      socket.onerror = () => socket.close()
-    }
-
-    function sendState(socket: WebSocket) {
-      if (socket.readyState === WebSocket.OPEN) {
-        if (stateSyncTimerRef.current !== null) {
-          window.clearTimeout(stateSyncTimerRef.current)
-          stateSyncTimerRef.current = null
-        }
-        socket.send(JSON.stringify({ type: 'sync', clientId: 'teleprompter-front', state: latestStateRef.current }))
-        localChangesPendingRef.current = false
-      }
-    }
-
-    connect()
-    return () => {
-      disposed = true
-      window.clearTimeout(reconnectTimer)
-      socketRef.current?.close()
-      socketRef.current = null
-    }
-  }, [])
-
-  useEffect(() => () => {
-    if (scrollSyncTimer.current !== null) window.clearTimeout(scrollSyncTimer.current)
-    if (stateSyncTimerRef.current !== null) window.clearTimeout(stateSyncTimerRef.current)
-  }, [])
-
-  useEffect(() => {
-    const previousState = JSON.stringify(latestStateRef.current)
-    const state: RealtimeState = {
-      selectedStory,
-      pageIndex,
-      scrollPosition,
-      paused,
-      speed,
-      fontSize,
-      editorialStories,
-      operatorOverride,
-      readingPreferences: preferences
-    }
-    const serializedState = JSON.stringify(state)
-    if (remoteStateRef.current === serializedState) {
-      remoteStateRef.current = null
-      latestStateRef.current = state
-      localChangesPendingRef.current = false
-      return
-    }
-    if (previousState !== serializedState) localChangesPendingRef.current = true
-    latestStateRef.current = state
-    const socket = socketRef.current
-    if (socket?.readyState === WebSocket.OPEN && welcomeReceivedRef.current) {
-      stateSyncTimerRef.current = window.setTimeout(() => {
-        stateSyncTimerRef.current = null
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'sync', clientId: 'teleprompter-front', state }))
-          localChangesPendingRef.current = false
-        } else {
-          localChangesPendingRef.current = true
-        }
-      }, 150)
-    }
-    return () => {
-      if (stateSyncTimerRef.current !== null) {
-        window.clearTimeout(stateSyncTimerRef.current)
-        stateSyncTimerRef.current = null
-      }
-    }
-  }, [selectedStory, pageIndex, scrollPosition, paused, speed, fontSize, editorialStories, operatorOverride, preferences])
 
   useEffect(() => {
     try { localStorage.setItem('teleprompter-editorial-stories-v1', JSON.stringify(editorialStories)) } catch { /* classificação permanece nesta sessão */ }
@@ -453,6 +291,7 @@ function App() {
     sendCommand('take_control')
     setOperatorOverride(true)
     setPaused(true)
+    realtime.sendCommand('take_control', { operatorOverride: true, paused: true })
   }
   function handlePresenterScroll() {
     if (scrollSyncTimer.current !== null) return
@@ -472,27 +311,27 @@ function App() {
     element.scrollTop += amount
   }
   function toggleReading() {
-    if (liveTranscribingRef.current) stopLiveTranscription()
+    const nextPaused = !paused
     setOperatorOverride(true)
-    sendCommand(paused ? 'resume' : 'pause')
-    setPaused(value => !value)
+    setPaused(nextPaused)
+    realtime.sendCommand(nextPaused ? 'pause' : 'resume', { operatorOverride: true, paused: nextPaused })
   }
   function chooseStory(index: number) {
     if (!editorialStories[index]) return
     sendCommand('select_story', { selectedStory: index })
     setSelectedStory(index)
     setPageIndex(0)
-    setScrollPosition(0)
     setOperatorOverride(true)
     setPaused(true)
+    realtime.sendCommand('select_story', { selectedStory: index, pageIndex: 0, operatorOverride: true, paused: true })
   }
   function choosePage(index: number) {
     if (!story.pages[index]) return
     sendCommand('select_page', { pageIndex: index })
     setPageIndex(index)
-    setScrollPosition(0)
     setOperatorOverride(true)
     setPaused(true)
+    realtime.sendCommand('select_page', { selectedStory, pageIndex: index, operatorOverride: true, paused: true })
   }
   function updateCurrentStory(patch: Partial<Story>) {
     setEditorialStories(current => current.map((item, index) => index === selectedStory ? { ...item, ...patch } : item))
@@ -509,29 +348,36 @@ function App() {
     setClassificationSaved(true)
   }
   function previousPage() {
-    sendCommand('previous')
     setOperatorOverride(true)
     setPaused(true)
-    if (pageIndex > 0) setPageIndex(pageIndex - 1)
-    else if (selectedStory > 0) {
+    if (pageIndex > 0) {
+      setPageIndex(pageIndex - 1)
+      realtime.sendCommand('previous', { selectedStory, pageIndex: pageIndex - 1, paused: true, operatorOverride: true })
+    } else if (selectedStory > 0) {
       const previousStory = editorialStories[selectedStory - 1]
       if (previousStory.pages.length > 0) {
-        setSelectedStory(selectedStory - 1)
-        setPageIndex(previousStory.pages.length - 1)
+        const targetStory = selectedStory - 1
+        const targetPage = previousStory.pages.length - 1
+        setSelectedStory(targetStory)
+        setPageIndex(targetPage)
+        realtime.sendCommand('previous', { selectedStory: targetStory, pageIndex: targetPage, paused: true, operatorOverride: true })
       }
     }
     setScrollPosition(0)
   }
   function nextPage() {
-    sendCommand('next')
     setOperatorOverride(true)
     setPaused(true)
-    if (pageIndex < story.pages.length - 1) setPageIndex(pageIndex + 1)
-    else if (selectedStory < editorialStories.length - 1) {
+    if (pageIndex < story.pages.length - 1) {
+      setPageIndex(pageIndex + 1)
+      realtime.sendCommand('next', { selectedStory, pageIndex: pageIndex + 1, paused: true, operatorOverride: true })
+    } else if (selectedStory < editorialStories.length - 1) {
       const followingStory = editorialStories[selectedStory + 1]
       if (followingStory.pages.length > 0) {
-        setSelectedStory(selectedStory + 1)
+        const targetStory = selectedStory + 1
+        setSelectedStory(targetStory)
         setPageIndex(0)
+        realtime.sendCommand('next', { selectedStory: targetStory, pageIndex: 0, paused: true, operatorOverride: true })
       }
     }
     setScrollPosition(0)
@@ -1179,7 +1025,7 @@ function App() {
   return <div className="app">
     <header className="topbar">
       <div className="brand"><div className="brand-mark">T</div><div><strong>Teleprompter</strong><span>Console do operador</span></div></div>
-      <div className="top-meta"><span className="environment">SESSÃO · {SESSION_ID}</span><span className={`connection ${backendStatus === 'connected' ? 'online' : ''}`}>● API · {backendStatus === 'connected' ? 'conectada' : backendStatus === 'connecting' ? 'conectando' : 'desconectada'}</span><strong>19:07:12</strong><span className="avatar">MC</span></div>
+      <div className="top-meta"><span className="environment">SESSÃO {sessionId}</span><span className={`connection ${realtime.status === 'connected' ? 'online' : ''}`}>● {realtime.status === 'connected' ? 'Tempo real · conectado' : realtime.status === 'reconnecting' ? 'Reconectando…' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando…'}</span><span className={`connection ${connected ? 'online' : ''}`}>iNEWS · {connected ? 'simulado' : 'não conectado'}</span><span className="avatar">MC</span></div>
     </header>
 
     <nav className="tabs" aria-label="Navegação principal">
@@ -1336,7 +1182,7 @@ function App() {
     {tab === 'Apresentador' && <main className="presenter-mode" style={{ backgroundColor: preferences.highContrast ? '#000000' : preferences.backgroundColor, color: preferences.highContrast ? '#ffffff' : preferences.textColor, fontFamily: preferences.fontFamily }}>
       <header className="presenter-header">
         <div className="brand"><div className="brand-mark">T</div><div><strong>Teleprompter</strong><span>Modo do apresentador</span></div></div>
-        <div className="presenter-status"><span className="pill green">● {liveTranscribing ? 'Acompanhamento por voz' : operatorOverride ? 'Controle manual' : 'Leitura local'}</span><span>{story.code} · {story.headline}</span></div>
+        <div className="presenter-status"><span className={`pill ${realtime.status === 'connected' ? 'green' : 'yellow'}`}>● {realtime.status === 'connected' ? 'Sincronizado em tempo real' : realtime.status === 'reconnecting' ? 'Reconectando ao servidor' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando ao servidor'}</span><span>Sessão {sessionId} · {story.code} · {story.headline}</span></div>
         <div className="presenter-header-actions"><label className="presenter-story-picker">Matéria<select aria-label="Selecionar matéria do roteiro" value={selectedStory} onChange={e => chooseStory(Number(e.target.value))}>{editorialStories.map((item, index) => <option key={item.id} value={index}>{item.code} · {item.headline}</option>)}</select></label><button className="secondary" onClick={() => setShowReadingSettings(value => !value)} aria-expanded={showReadingSettings} aria-controls="reading-settings">{showReadingSettings ? 'Fechar personalização' : 'Personalizar leitura'}</button><button className="secondary manual-control-button" onClick={takeManualControl}>Assumir controle</button><button className="secondary" onClick={() => setTab('Operação ao vivo')}>Voltar ao operador</button></div>
       </header>
       {showReadingSettings && <section className="reading-settings" id="reading-settings" aria-labelledby="reading-settings-title">
@@ -1397,10 +1243,10 @@ function App() {
         <div className="presenter-adjustment font-adjustment"><label>Tamanho do texto <strong>{fontSize}px</strong></label><div className="font-buttons"><button className="secondary" onClick={() => setFontSize(Math.max(24, fontSize - 2))} aria-label="Diminuir tamanho do texto">A−</button><button className="secondary" onClick={() => setFontSize(Math.min(60, fontSize + 2))} aria-label="Aumentar tamanho do texto">A+</button></div></div>
       </section>
       {paused && <div className="presenter-paused" role="status">Leitura pausada. O texto permanece nesta página até a retomada.</div>}
-      <p className="presenter-hint">A posição pode acompanhar a fala pelo microfone ou ser controlada manualmente. Atalhos: Espaço pausa/retoma · ← página anterior · → próxima página · +/− tamanho do texto · Esc fecha a personalização.</p>
+      <p className="presenter-hint">Estado sincronizado pelo servidor com as telas da mesma sessão. A IA de reconhecimento de fala ainda não está implementada. Atalhos: Espaço pausa/retoma · ← página anterior · → próxima página · +/− tamanho do texto · Esc fecha a personalização.</p>
     </main>}
 
-    {tab !== 'Apresentador' && <footer className="app-footer"><span>Controles manuais disponíveis · sincronização da sessão em tempo real</span><span>Operador: Mariana Costa · Estação OP-02</span></footer>}
+    {tab !== 'Apresentador' && <footer className="app-footer"><span>WebSocket: {realtime.status} · iNEWS e áudio continuam simulados</span><span>Operador: Mariana Costa · Estação OP-02</span></footer>}
     {showExpanded && <div className="modal-backdrop" role="presentation" onClick={()=>setShowExpanded(false)}><section className="modal panel" role="dialog" aria-modal="true" aria-label="Prévia de leitura ampliada" onClick={e=>e.stopPropagation()}><div className="panel-heading"><h2>Prévia da leitura ampliada</h2><button className="secondary" onClick={()=>setShowExpanded(false)}>Fechar ×</button></div><h3>{story.headline}</h3><p style={{fontSize:`${fontSize}px`,lineHeight:1.35}}>{page.text}</p><button className="primary" onClick={()=>{setTab('Leitura ampliada');setShowExpanded(false)}}>Abrir modo ampliado</button></section></div>}
   </div>
 }
