@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { normalizeSpeechMetrics, type SpeechMetrics } from '../lib/adaptiveScroll'
 
 export type RealtimeCommand =
   | 'pause'
@@ -8,31 +9,55 @@ export type RealtimeCommand =
   | 'select_story'
   | 'select_page'
   | 'take_control'
+  | 'resume_ai'
 
 export type SharedTeleprompterState = {
   selectedStory: number
   pageIndex: number
+  scrollPosition: number
   paused: boolean
   speed: number
   fontSize: number
   editorialStories: unknown[]
   operatorOverride: boolean
+  readingPreferences?: unknown
+  revision?: number
+}
+
+export type AlignmentEvent = {
+  intent: string
+  confidence: number
+  message: string
+  transcript?: string
+  applied?: boolean
+  storyIndex?: number
+  pageIndex?: number
 }
 
 type ServerMessage = {
   type?: string
   state?: SharedTeleprompterState | null
+  alignment?: AlignmentEvent
+  metrics?: unknown
+  source?: string
   message?: string
+  duplicate?: boolean
+  messageId?: string
+  seq?: number | string
 }
 
 type Options = {
   sessionId: string
   state: SharedTeleprompterState
   onRemoteState: (state: SharedTeleprompterState) => void
+  onAlignment?: (event: AlignmentEvent) => void
+  onSpeechMetrics?: (metrics: SpeechMetrics) => void
 }
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
 const WS_URL = (import.meta.env.VITE_WS_URL as string | undefined)?.replace(/\/$/, '')
+const SYNC_DEBOUNCE_MS = 250
+const MAX_TRACKED_MESSAGE_IDS = 300
 
 function websocketUrl(sessionId: string) {
   if (WS_URL) return `${WS_URL}/ws/${encodeURIComponent(sessionId)}`
@@ -49,23 +74,57 @@ function createClientId() {
   return `client-${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function useTeleprompterSync({ sessionId, state, onRemoteState }: Options) {
+export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignment, onSpeechMetrics }: Options) {
   const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'offline'>('connecting')
   const socketRef = useRef<WebSocket | null>(null)
   const callbackRef = useRef(onRemoteState)
+  const alignmentCallbackRef = useRef(onAlignment)
+  const metricsCallbackRef = useRef(onSpeechMetrics)
   const stateRef = useRef(state)
   const lastReceivedSignature = useRef('')
   const lastSentSignature = useRef('')
+  // O servidor é a fonte de verdade: nenhum cliente pode enviar o seu estado
+  // local antes de receber o `welcome` da sessão, senão um cliente recém-aberto
+  // sobrescreveria o roteiro compartilhado com os dados iniciais/de exemplo.
+  const welcomeReceivedRef = useRef(false)
+  const syncTimerRef = useRef<number | null>(null)
+  const seenMessagesRef = useRef(new Set<string>())
   const clientId = useMemo(createClientId, [])
   const stateSignature = JSON.stringify(state)
 
   useEffect(() => { callbackRef.current = onRemoteState }, [onRemoteState])
+  useEffect(() => { alignmentCallbackRef.current = onAlignment }, [onAlignment])
+  useEffect(() => { metricsCallbackRef.current = onSpeechMetrics }, [onSpeechMetrics])
   useEffect(() => { stateRef.current = state }, [stateSignature])
 
   useEffect(() => {
     let disposed = false
     let retryTimer: number | undefined
     let retryDelay = 800
+
+    function clearSyncTimer() {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = null
+      }
+    }
+
+    const alreadyProcessed = (message: ServerMessage) => {
+      if (message.duplicate) return true
+      const key = typeof message.messageId === 'string' && message.messageId
+        ? `id:${message.messageId}`
+        : message.seq !== undefined
+          ? `seq:${message.seq}`
+          : ''
+      if (!key) return false
+      if (seenMessagesRef.current.has(key)) return true
+      seenMessagesRef.current.add(key)
+      if (seenMessagesRef.current.size > MAX_TRACKED_MESSAGE_IDS) {
+        const oldest = seenMessagesRef.current.values().next().value
+        if (oldest) seenMessagesRef.current.delete(oldest)
+      }
+      return false
+    }
 
     const connect = () => {
       if (disposed) return
@@ -87,9 +146,11 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState }: Options
       }
 
       socket.onmessage = event => {
-        let message: ServerMessage & { source?: string; type?: string }
-        try { message = JSON.parse(String(event.data)) as typeof message } catch { return }
+        let message: ServerMessage
+        try { message = JSON.parse(String(event.data)) as ServerMessage } catch { return }
+        if (message.type !== 'welcome' && alreadyProcessed(message)) return
         if (message.type === 'welcome') {
+          welcomeReceivedRef.current = true
           if (message.state) {
             lastReceivedSignature.current = JSON.stringify(message.state)
             callbackRef.current(message.state)
@@ -97,20 +158,32 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState }: Options
             const current = stateRef.current
             const signature = JSON.stringify(current)
             lastSentSignature.current = signature
-            socket.send(JSON.stringify({ type: 'sync', clientId, state: current }))
+            socket.send(JSON.stringify({ type: 'sync', clientId, baseRevision: current.revision, state: current }))
           }
           return
         }
-        if ((message.type === 'state' || message.type === 'command') && message.state) {
+        if ((message.type === 'state' || message.type === 'command' || message.type === 'conflict') && message.state) {
           const signature = JSON.stringify(message.state)
           lastReceivedSignature.current = signature
           if (signature !== JSON.stringify(stateRef.current)) callbackRef.current(message.state)
+        }
+        if (message.type === 'alignment' && message.alignment) {
+          alignmentCallbackRef.current?.(message.alignment)
+        }
+        if (message.type === 'speech_metrics') {
+          const rawMetrics = message.metrics && typeof message.metrics === 'object'
+            ? { ...(message.metrics as Record<string, unknown>), source: message.source }
+            : { source: message.source }
+          const metrics = normalizeSpeechMetrics(rawMetrics)
+          if (metrics) metricsCallbackRef.current?.(metrics)
         }
       }
 
       socket.onerror = () => setStatus('reconnecting')
       socket.onclose = () => {
         if (socketRef.current === socket) socketRef.current = null
+        welcomeReceivedRef.current = false
+        clearSyncTimer()
         if (disposed) return
         setStatus('reconnecting')
         retryTimer = window.setTimeout(connect, retryDelay)
@@ -121,6 +194,7 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState }: Options
     connect()
     return () => {
       disposed = true
+      clearSyncTimer()
       if (retryTimer !== undefined) window.clearTimeout(retryTimer)
       const socket = socketRef.current
       socketRef.current = null
@@ -134,19 +208,52 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState }: Options
   useEffect(() => {
     const socket = socketRef.current
     if (!socket || socket.readyState !== WebSocket.OPEN) return
+    if (!welcomeReceivedRef.current) return
     if (stateSignature === lastReceivedSignature.current || stateSignature === lastSentSignature.current) return
-    lastSentSignature.current = stateSignature
-    socket.send(JSON.stringify({ type: 'sync', clientId, state }))
-  }, [stateSignature, clientId, state])
+
+    // Edições do roteiro e rolagem podem chegar em rajada; um único sync
+    // pendente evita reenviar o roteiro inteiro a cada tecla digitada.
+    if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current)
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null
+      const activeSocket = socketRef.current
+      if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN || !welcomeReceivedRef.current) return
+      const currentSignature = JSON.stringify(stateRef.current)
+      if (currentSignature === lastReceivedSignature.current || currentSignature === lastSentSignature.current) return
+      lastSentSignature.current = currentSignature
+      activeSocket.send(JSON.stringify({
+        type: 'sync',
+        clientId,
+        baseRevision: stateRef.current.revision,
+        state: stateRef.current
+      }))
+    }, SYNC_DEBOUNCE_MS)
+    return () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = null
+      }
+    }
+  }, [stateSignature, clientId])
 
   function sendCommand(command: RealtimeCommand, patch: Partial<SharedTeleprompterState> = {}) {
     const socket = socketRef.current
     const nextState = { ...stateRef.current, ...patch }
     stateRef.current = nextState
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = null
+    }
     if (!socket || socket.readyState !== WebSocket.OPEN) return false
     const signature = JSON.stringify(nextState)
     lastSentSignature.current = signature
-    socket.send(JSON.stringify({ type: 'command', clientId, command, state: nextState }))
+    socket.send(JSON.stringify({
+      type: 'command',
+      clientId,
+      command,
+      baseRevision: stateRef.current.revision,
+      state: nextState,
+    }))
     return true
   }
 

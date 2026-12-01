@@ -3,6 +3,7 @@ export type AlertLevel = 'none' | 'attention' | 'critical'
 export interface Page { id: string; title: string; label: string; text: string; bodyHtml?: string; secondary?: string; secondaryHtml?: string; keywords: string[] }
 export interface Story { id: string; code: string; headline: string; category: Category; tone: string; guidance: string; alertLevel?: AlertLevel; pages: Page[] }
 export interface RealtimeState {
+  revision?: number
   selectedStory: number
   pageIndex: number
   scrollPosition: number

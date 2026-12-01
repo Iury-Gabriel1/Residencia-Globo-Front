@@ -193,6 +193,10 @@
 .voice-panel[open]>summary::after{content:'−'}
 .voice-title{font-size:14px;font-weight:650;color:#e8ecf7}
 .voice-panel .pill{justify-self:start}
+.voice-panel>label{display:grid;gap:6px;color:#c3cbe0;font-size:10px}
+.voice-panel>label select{width:100%;min-width:0;font-size:10px}
+.asr-status-list{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.asr-status-list .pill{margin:0}
 .audio-record-controls{display:grid;gap:7px;margin:12px 0}
 .live-transcript-preview{max-height:150px;overflow:auto;margin:8px 0;padding:8px;border:1px solid #29334b;border-radius:5px;background:#0a101d;color:#d8deed;font-size:10px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
 .presenter-live-follow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;width:100%;padding:10px 12px;border:1px solid #29334b;border-radius:6px;background:#0e1423}
@@ -282,3 +286,19 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .voice-panel>summary{grid-template-columns:minmax(0,1fr) auto auto}
   .event-metadata{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* Reordenação de páginas no editor do operador */
+.editor-page-list{display:grid;gap:5px}
+.editor-page-row{display:grid;grid-template-columns:minmax(0,1fr) 30px 30px;gap:4px;align-items:stretch}
+.editor-page-row .editor-page-select{text-align:left;padding:8px 9px;border:1px solid #263049;border-radius:5px;background:#111a2b;color:#aab5cc;font-size:11px;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.editor-page-row.selected .editor-page-select{border-color:#4946b5;background:#1c2147;color:#eef0ff}
+.editor-page-row .editor-page-move{border:1px solid #263049;border-radius:5px;background:#151e30;color:#c8d1e6;font-size:12px;min-width:0}
+.editor-page-row .editor-page-move:disabled{opacity:.35;cursor:not-allowed}
+
+/* DR: a IA só volta a acompanhar após ação explícita do operador */
+.dr-resume-panel{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:12px 0;padding:14px 16px;border:1px solid #7c5a16;border-radius:8px;background:#2b2110;color:#f7e7b0}
+.dr-resume-panel strong{display:block;font-size:13px;margin-bottom:4px;color:#ffe6a1}
+.dr-resume-panel p{margin:0;font-size:11px;line-height:1.5;color:#e8d9a8}
+.dr-resume-panel small{display:block;margin-top:6px;font-size:10px;color:#d7c58f}
+.dr-resume-panel .primary{flex:0 0 auto;white-space:nowrap}
+@media(max-width:720px){.dr-resume-panel{align-items:stretch;flex-direction:column}.dr-resume-panel .primary{width:100%}}

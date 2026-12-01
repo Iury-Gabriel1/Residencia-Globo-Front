@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import type { Page, Story } from '../types/script'
+import { ScriptText } from './ScriptText'
+import {
+  anchorMatches,
+  captureReadingAnchor,
+  restoreReadingScroll,
+  type ReadingAnchor,
+  type ReadingAxis
+} from '../lib/readingAnchor'
+import {
+  adaptiveScrollStep,
+  isSpeechAdvancing,
+  smoothPpm,
+  type SpeechMetrics
+} from '../lib/adaptiveScroll'
+import './MobileTeleprompter.css'
+
+type MobilePreferences = {
+  lineHeight: number
+  sideMargin: number
+  readingWidth: number
+  highContrast: boolean
+  orientation: ReadingAxis
+}
+
+type Props = {
+  revision?: number
+  story: Story
+  page: Page
+  pageIndex: number
+  globalPage: number
+  totalPages: number
+  progressPercent: number
+  scrollPosition: number
+  fontSize: number
+  speed: number
+  paused: boolean
+  operatorOverride: boolean
+  speechMetrics?: SpeechMetrics | null
+  onToggleReading: () => void
+  onPreviousPage: () => void
+  onNextPage: () => void
+  onMoveReadingPoint: (amount: number) => void
+  onFontSize: (delta: number) => void
+  onSpeed: (delta: number) => void
+  onScrollPosition: (position: number) => void
+}
+
+type WakeLockSentinelLike = {
+  released: boolean
+  release: () => Promise<void>
+  addEventListener?: (type: string, listener: () => void) => void
+}
+
+const PREFERENCES_KEY = 'teleprompter-mobile-reading-v1'
+const CONTROL_HIDE_MS = 6000
+const DEFAULT_PREFERENCES: MobilePreferences = {
+  lineHeight: 1.48,
+  sideMargin: 18,
+  readingWidth: 100,
+  highContrast: true,
+  orientation: 'vertical'
+}
+
+function loadPreferences(): MobilePreferences {
+  try {
+    const saved = localStorage.getItem(PREFERENCES_KEY)
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<MobilePreferences>
+      return {
+        ...DEFAULT_PREFERENCES,
+        ...parsed,
+        orientation: parsed.orientation === 'horizontal' ? 'horizontal' : 'vertical'
+      }
+    }
+  } catch {
+    // Preferências permanecem apenas neste dispositivo quando o storage falha.
+  }
+  return DEFAULT_PREFERENCES
+}
+
+function wakeLock() {
+  return (navigator as Navigator & {
+    wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> }
+  }).wakeLock
+}
+
+function clamp(value: number, minimum: number, maximum: number) {
+  return Math.min(maximum, Math.max(minimum, value))
+}
+
+function scrollState(element: HTMLElement, axis: ReadingAxis) {
+  return axis === 'horizontal'
+    ? {
+        current: element.scrollLeft,
+        maximum: Math.max(0, element.scrollWidth - element.clientWidth),
+        viewport: element.clientWidth
+      }
+    : {
+        current: element.scrollTop,
+        maximum: Math.max(0, element.scrollHeight - element.clientHeight),
+        viewport: element.clientHeight
+      }
+}
+
+function scrollTo(element: HTMLElement, axis: ReadingAxis, position: number) {
+  if (axis === 'horizontal') element.scrollLeft = position
+  else element.scrollTop = position
+}
+
+export function MobileTeleprompter({
+  revision,
+  story,
+  page,
+  pageIndex,
+  globalPage,
+  totalPages,
+  progressPercent,
+  scrollPosition,
+  fontSize,
+  speed,
+  paused,
+  operatorOverride,
+  speechMetrics,
+  onToggleReading,
+  onPreviousPage,
+  onNextPage,
+  onMoveReadingPoint,
+  onFontSize,
+  onSpeed,
+  onScrollPosition
+}: Props) {
+  const readingRef = useRef<HTMLDivElement>(null)
+  const anchorRef = useRef<ReadingAnchor | null>(null)
+  const scrollTimerRef = useRef<number | null>(null)
+  const hideTimerRef = useRef<number | null>(null)
+  const latestScrollRef = useRef(scrollPosition)
+  const lastAutoPublishRef = useRef(0)
+  const smoothedPpmRef = useRef<number | null>(null)
+  const [preferences, setPreferences] = useState<MobilePreferences>(loadPreferences)
+  // A tela do apresentador nasce limpa: os controles só aparecem por toque e
+  // desaparecem sozinhos, sem barras permanentes nem metadados técnicos.
+  const [controlsVisible, setControlsVisible] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [updateNotice, setUpdateNotice] = useState(false)
+  const previousRevisionRef = useRef(revision)
+  const axis = preferences.orientation
+
+  useEffect(() => {
+    try { localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences)) } catch { /* armazenamento indisponível */ }
+  }, [preferences])
+
+  useEffect(() => () => {
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current)
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current)
+  }, [])
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true)
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current)
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null
+      setControlsVisible(false)
+      setSettingsOpen(false)
+    }, CONTROL_HIDE_MS)
+  }, [])
+
+  const publishScroll = useCallback((element: HTMLElement, immediate = false) => {
+    const { current, maximum } = scrollState(element, axis)
+    latestScrollRef.current = maximum ? clamp(current / maximum, 0, 1) : 0
+    if (immediate) {
+      // A rolagem automática publica em intervalo próprio para não reiniciar
+      // o debounce de uma rolagem feita pelo dedo do apresentador.
+      onScrollPosition(latestScrollRef.current)
+      return
+    }
+    if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current)
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollTimerRef.current = null
+      onScrollPosition(latestScrollRef.current)
+    }, 250)
+  }, [axis, onScrollPosition])
+
+  // A referência muda somente quando conteúdo, página ou eixo mudam; rolagens não reiniciam a leitura.
+  useEffect(() => {
+    const element = readingRef.current
+    if (!element) return
+    const anchor = anchorRef.current
+    if (
+      anchorMatches(anchor, story.id, page.id) &&
+      restoreReadingScroll(element, anchor, story.id, page.id, axis)
+    ) return
+    const { maximum } = scrollState(element, axis)
+    scrollTo(element, axis, latestScrollRef.current * maximum)
+  }, [revision, story.id, page.id, page.text, page.secondary, axis])
+
+  useEffect(() => {
+    if (previousRevisionRef.current === revision) return
+    previousRevisionRef.current = revision
+    setUpdateNotice(true)
+    const timer = window.setTimeout(() => setUpdateNotice(false), 2600)
+    return () => window.clearTimeout(timer)
+  }, [revision])
+
+  useEffect(() => {
+    const onFullscreenChange = () => setFullscreen(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
+  }, [])
+
+  useEffect(() => {
+    if (paused || !wakeLock()) return
+    let disposed = false
+    let sentinel: WakeLockSentinelLike | null = null
+    const request = async () => {
+      try {
+        const lock = wakeLock()
+        if (!lock || disposed || document.visibilityState !== 'visible') return
+        const acquired = await lock.request('screen')
+        if (disposed) {
+          await acquired.release().catch(() => undefined)
+          return
+        }
+        sentinel = acquired
+      } catch {
+        // Sem Wake Lock o aparelho apenas segue a política de suspensão do sistema.
+      }
+    }
+    void request()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void request()
+      else {
+        void sentinel?.release().catch(() => undefined)
+        sentinel = null
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', onVisibility)
+      void sentinel?.release().catch(() => undefined)
+    }
+  }, [paused])
+
+  // O painel do operador não renderiza o elemento de leitura no modo mobile;
+  // a rolagem automática precisa acontecer aqui, no próprio dispositivo.
+  // Ela só existe com fala ativa e nunca sobrescreve o controle manual.
+  useEffect(() => {
+    if (paused || operatorOverride || !isSpeechAdvancing(speechMetrics)) {
+      smoothedPpmRef.current = null
+      return
+    }
+    const metrics = speechMetrics
+    const timer = window.setInterval(() => {
+      const element = readingRef.current
+      if (!element) return
+      const { current, maximum } = scrollState(element, axis)
+      if (maximum <= 0 || current + (axis === 'horizontal' ? element.clientWidth : element.clientHeight) >= (axis === 'horizontal' ? element.scrollWidth : element.scrollHeight) - 1) return
+
+      smoothedPpmRef.current = smoothPpm(smoothedPpmRef.current, metrics.ppm)
+      const step = adaptiveScrollStep({
+        metrics,
+        smoothedPpm: smoothedPpmRef.current,
+        speed,
+        fontSize,
+        lineHeight: preferences.lineHeight,
+        elapsedMs: 50,
+        axis
+      })
+      if (step <= 0) return
+      scrollTo(element, axis, Math.min(maximum, current + step))
+      anchorRef.current = captureReadingAnchor(element, story.id, page.id, axis)
+      const now = performance.now()
+      if (now - lastAutoPublishRef.current >= 250) {
+        lastAutoPublishRef.current = now
+        publishScroll(element, true)
+      }
+    }, 50)
+    return () => window.clearInterval(timer)
+  }, [paused, operatorOverride, speechMetrics, speed, fontSize, axis, story.id, page.id, preferences.lineHeight, publishScroll])
+
+  function handleScroll() {
+    const element = readingRef.current
+    if (!element) return
+    anchorRef.current = captureReadingAnchor(element, story.id, page.id, axis)
+    publishScroll(element)
+    revealControls()
+  }
+
+  function moveReading(amount: number) {
+    const element = readingRef.current
+    if (element) {
+      const { current, maximum } = scrollState(element, axis)
+      scrollTo(element, axis, clamp(current + amount, 0, maximum))
+      anchorRef.current = captureReadingAnchor(element, story.id, page.id, axis)
+      publishScroll(element)
+    }
+    onMoveReadingPoint(amount)
+  }
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await document.documentElement.requestFullscreen()
+    } catch {
+      setFullscreen(Boolean(document.fullscreenElement))
+    }
+  }
+
+  function changePreference<K extends keyof MobilePreferences>(key: K, value: MobilePreferences[K]) {
+    setPreferences(current => ({ ...current, [key]: value }))
+    revealControls()
+  }
+
+  const readingStyle: CSSProperties & { '--tp-reading-width'?: string } = {
+    fontSize: `${fontSize}px`,
+    lineHeight: preferences.lineHeight,
+    paddingLeft: axis === 'horizontal' ? '28vw' : `${preferences.sideMargin}px`,
+    paddingRight: axis === 'horizontal' ? '12vw' : `${preferences.sideMargin}px`,
+    maxWidth: axis === 'horizontal' ? 'none' : `${preferences.readingWidth}%`,
+    '--tp-reading-width': `${preferences.readingWidth}vw`
+  }
+
+  return (
+    <main
+      className="mobile-tp"
+      data-testid="mobile-teleprompter"
+      data-contrast={preferences.highContrast ? 'high' : 'normal'}
+      data-orientation={axis}
+    >
+      <header className="mobile-tp-header">
+        <div className="mobile-tp-identity">
+          <strong>{story.headline}</strong>
+          <span>{page.label} · página {pageIndex + 1}/{story.pages.length}</span>
+        </div>
+      </header>
+
+      {updateNotice && <div className="mobile-update" role="status">Roteiro atualizado pelo operador</div>}
+
+      <div
+        className="mobile-tp-reading"
+        ref={readingRef}
+        onScroll={handleScroll}
+        onPointerDown={revealControls}
+        tabIndex={0}
+        aria-label="Texto do teleprompter"
+      >
+        <div className="mobile-tp-copy" style={readingStyle}>
+          <div data-read-block="headline" className="mobile-block-title">{story.headline} · {page.title}</div>
+          <div data-read-block="body"><ScriptText className="script-content" html={page.bodyHtml} text={page.text} /></div>
+          {page.secondary && <div data-read-block="secondary"><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} /></div>}
+          {page.keywords.length > 0 && <div data-read-block="keywords" className="mobile-block-cue">A seguir: {page.keywords.join(' · ')}</div>}
+        </div>
+      </div>
+
+      <div className="mobile-tp-progress">
+        <span>Página {globalPage}/{totalPages}</span>
+        <div role="progressbar" aria-valuenow={Math.round(progressPercent)} aria-valuemin={0} aria-valuemax={100}>
+          <i style={{ width: `${progressPercent}%` }} />
+        </div>
+        <span>{Math.round(progressPercent)}%</span>
+      </div>
+
+      {controlsVisible && (
+        <>
+          <section className="mobile-tp-controls" aria-label="Controles do teleprompter" onPointerDown={revealControls}>
+            <button type="button" className="mobile-control" onClick={onPreviousPage} aria-label="Página anterior">◀<small>Página</small></button>
+            <button type="button" className="mobile-control" onClick={() => moveReading(-180)} aria-label="Recuar texto">↑<small>Texto</small></button>
+            <button type="button" className="mobile-control primary" onClick={onToggleReading}>{paused ? '▶ Retomar' : 'Ⅱ Pausar'}</button>
+            <button type="button" className="mobile-control" onClick={() => moveReading(180)} aria-label="Avançar texto">↓<small>Texto</small></button>
+            <button type="button" className="mobile-control" onClick={onNextPage} aria-label="Próxima página">▶<small>Página</small></button>
+            <button type="button" className="mobile-control" onClick={() => onSpeed(-0.1)} aria-label="Diminuir velocidade">−V<small>{speed.toFixed(1)}x</small></button>
+            <button type="button" className="mobile-control" onClick={() => onSpeed(0.1)} aria-label="Aumentar velocidade">+V<small>Velocidade</small></button>
+            <button type="button" className="mobile-control" onClick={() => onFontSize(-2)} aria-label="Diminuir fonte">A−<small>Fonte</small></button>
+            <button type="button" className="mobile-control" onClick={() => onFontSize(2)} aria-label="Aumentar fonte">A+<small>{fontSize}px</small></button>
+            <button type="button" className="mobile-control" onClick={() => void toggleFullscreen()} aria-label={fullscreen ? 'Sair da tela cheia' : 'Ativar tela cheia'}>{fullscreen ? '⊠' : '⛶'}<small>Tela</small></button>
+            <button type="button" className="mobile-control" onClick={() => { setSettingsOpen(value => !value); revealControls() }} aria-label="Ajustes de leitura" aria-expanded={settingsOpen}>⚙<small>Ajustes</small></button>
+          </section>
+
+          {settingsOpen && (
+            <section className="mobile-tp-settings" aria-label="Ajustes visuais" onPointerDown={revealControls}>
+              <label>Espaçamento entre linhas <output>{preferences.lineHeight.toFixed(2)}</output>
+                <input type="range" min={1.2} max={1.9} step={0.02} value={preferences.lineHeight} onChange={event => changePreference('lineHeight', Number(event.target.value))} />
+              </label>
+              <label>Margem lateral <output>{preferences.sideMargin}px</output>
+                <input type="range" min={0} max={48} step={2} value={preferences.sideMargin} onChange={event => changePreference('sideMargin', Number(event.target.value))} />
+              </label>
+              <label>Largura da leitura <output>{preferences.readingWidth}%</output>
+                <input type="range" min={60} max={100} step={2} value={preferences.readingWidth} onChange={event => changePreference('readingWidth', Number(event.target.value))} />
+              </label>
+              <label>Direção da leitura
+                <select value={axis} onChange={event => changePreference('orientation', event.target.value === 'horizontal' ? 'horizontal' : 'vertical')}>
+                  <option value="vertical">Vertical</option>
+                  <option value="horizontal">Horizontal</option>
+                </select>
+              </label>
+              <label className="mobile-contrast"><input type="checkbox" checked={preferences.highContrast} onChange={event => changePreference('highContrast', event.target.checked)} /> Alto contraste</label>
+              <button type="button" onClick={() => { setPreferences(DEFAULT_PREFERENCES); revealControls() }}>Restaurar ajustes</button>
+            </section>
+          )}
+        </>
+      )}
+    </main>
+  )
+}

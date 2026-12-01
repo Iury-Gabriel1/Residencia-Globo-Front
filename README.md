@@ -1,109 +1,78 @@
-# Teleprompter — interface do operador e apresentador
+# Teleprompter — interface do operador e do apresentador
 
-Protótipo em React, TypeScript e Vite com sincronização de operação pelo backend FastAPI.
+React + TypeScript + Vite com sincronização em tempo real pelo backend FastAPI em `../Residencia-Globo-Back`.
 
 ## Executar localmente
 
-Em um terminal, inicie o backend conforme [instruções do backend](../Residencia-Globo-Back/README.md). Para execução rápida sem PostgreSQL, o backend usa SQLite local:
+Em um terminal, inicie o backend conforme o README dele. Para execução rápida sem PostgreSQL:
 
 ```bash
 cd ../Residencia-Globo-Back
-python3 -m venv .venv
+python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Em outro terminal:
+Em outro terminal, na raiz deste projeto:
 
 ```bash
 npm install
 npm run dev
 ```
 
-Por padrão, o front se conecta a `http://localhost:8000` e à sessão `demo`. Configure outro endereço da API em `.env.local`:
+Configure `.env.local` a partir de `.env.example`. Use o mesmo `?session=estudio-a` no operador e no apresentador. O padrão é `demo`.
 
-```env
-VITE_API_URL=http://IP-DO-SERVIDOR:8000
-```
+## Teleprompter do apresentador
 
-Use o mesmo identificador de sessão nas duas telas, por exemplo `http://localhost:5173/?session=estudio-a`. As preferências e o roteiro operacional ficam persistidos por sessão no banco do backend.
+O celular abre diretamente na leitura quando a URL contém `?view=presenter`, quando há `?desktop` ou por detecção responsiva `(max-width: 760px), (pointer: coarse)`. O botão **Abrir teleprompter mobile** no painel preserva a sessão e troca apenas a visualização.
 
-## Fluxo de operação
+A tela do apresentador tem:
 
-- A aba **Editor de roteiro** permite editar a chamada, a retranca e os textos da página. Use **Marca-texto** para ênfase e **Sublinhar nota coberta** para marcar trechos editoriais; a marcação azul diferencia a nota coberta do destaque amarelo.
-- Alterações de texto e formatação são salvas na sessão e propagadas pelo WebSocket. O ponto da rolagem também é sincronizado entre as telas do TP.
-- A aba **Operação ao vivo** controla matéria, página, pausa/retomada, avanço/retorno, velocidade e tamanho do texto.
-- A aba **Teleprompter** apresenta a mesma matéria, página, formatação e ponto de rolagem. Espaço pausa/retoma; setas esquerda/direita navegam páginas; setas cima/baixo avançam ou retornam manualmente no texto.
-- A rolagem começa pausada. O apresentador ou operador pode assumir o controle manual; se o backend desconectar, as alterações continuam locais e são enviadas quando a sessão reconectar.
-- A aba **Preparar a operação** valida e mostra uma prévia do JSON antes de importar. O formato aceito é um array de matérias ou um objeto `{ "stories": [...] }`, seguindo o esquema de `src/data/stories.json`. A ordem, os títulos, as páginas e os metadados editoriais são mantidos.
+- fundo escuro, texto branco e alto contraste configurável;
+- fonte, velocidade, espaçamento, margem, largura e direção vertical/horizontal ajustáveis;
+- seleção de matéria/página, progresso, indicador de sincronização e revisão do roteiro;
+- rolagem suave contínua no próprio aparelho, toque para revelar controles, ocultação automática após 6 s, tela cheia e Wake Lock real;
+- posição recuperada por matéria, página, bloco e palavra — não apenas `scrollTop` — quando o operador edita e a revisão muda;
+- microfone com acompanhamento por voz, avaliação de fala e botão para o operador assumir o controle.
 
-## Escopo
+Preferências visuais e estado de apresentação permanecem no dispositivo; roteiro, página e posição compartilhada vêm do backend.
 
-O produto não exige conexão com iNEWS ou outro sistema editorial externo. A importação de roteiro é feita por arquivo JSON. Na tela **Apresentador (Teleprompter)**, inicie **Acompanhamento pela fala** para exibir a transcrição e comparar os trechos reconhecidos ao roteiro. O microfone permanece ligado enquanto o reconhecimento envia segmentos de até cerca de 5 segundos, além de processar pausas curtas; assim o ponto pode ser acompanhado sem parar a captura. O faster-whisper local não fornece transcrição palavra a palavra, então pode haver atraso de alguns segundos por segmento. A interface indica acompanhamento, possível omissão (salto de várias palavras), repetição de um trecho já lido, retomada em página anterior e fala sem correspondência (possível improviso). Ao identificar continuação em outra página ou correspondência forte com outra matéria, ajusta a página ou seleciona a matéria correspondente. Essas indicações são heurísticas e podem errar por causa do reconhecimento de voz ou de frases semelhantes; não são uma classificação editorial definitiva. Arquivos e fala ao vivo são transcritos localmente no backend com faster-whisper, sem chave de API; o primeiro uso baixa o modelo configurado no backend. Também é possível gravar uma fala ou selecionar um arquivo de até 25 MB para transcrição, revisar o texto e aplicá-lo à página atual. A gravação e o acompanhamento ao vivo exigem permissão do microfone e HTTPS ou `localhost`; os controles manuais continuam disponíveis.
+## Fluxo do operador
 
-## Validar
+- **Preparar roteiro**: valida e pré-visualiza JSON antes de importar.
+- **Editor de roteiro**: marca-texto, sublinhado de nota coberta e edição de chamada/retranca/textos. HTML é sanitizado no front.
+- **Operação ao vivo**: matéria, página, pausa/retomada, avanço/retorno, velocidade e fonte.
+- **Improvisos**: eventos reais de fala com confiança, filtro por matéria, revisão e exportação.
+- **Teleprompter**: leitura ampliada com atalhos de teclado.
+
+O seletor de ASR permite `whisper` (fallback local) e `nemotron` (streaming cache-aware quando os pesos e dependências existem). O status de cada engine é exibido no painel.
+
+## Testes e build
 
 ```bash
+npm run test
 npm run build
 ```
 
-A classificação, os indicadores de conexão e os dados de áudio são demonstrativos e locais; não há integração real com iNEWS, backend ou reconhecimento de voz nesta etapa.
+Os testes cobrem edição e formatação, importação JSON, operação ao vivo, eventos de fala, abertura direta do modo apresentador, controles mobile, Wake Lock, rolagem, âncora de leitura, alto contraste, leitura horizontal e edição remota com preservação da posição.
 
+## Deploy no Netlify
 
-## Backend e comunicação em tempo real
-
-O backend está em `backend/` e usa Python, FastAPI e WebSocket para compartilhar a página atual, a matéria selecionada, pausa/retomada, velocidade, tamanho da fonte e classificação editorial entre operador e apresentador.
-
-### Iniciar o backend
-
-Requer Python 3.10 ou superior.
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r backend/requirements.txt
-uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-No Windows PowerShell, ative o ambiente com `.venv\\Scripts\\Activate.ps1`.
-
-- Verificação de saúde: http://localhost:8000/api/health
-- Documentação da API: http://localhost:8000/docs
-- WebSocket: `ws://localhost:8000/ws/{session_id}`
-
-### Iniciar o frontend
-
-Crie um arquivo `.env.local` na raiz copiando `.env.example`. Para desenvolvimento no mesmo computador:
+`netlify.toml` já define `npm ci && npm run build`, publicação de `dist` e fallback de SPA. Configure as variáveis do site com as URLs reais do backend:
 
 ```dotenv
-VITE_API_URL=http://localhost:8000
-VITE_WS_URL=ws://localhost:8000
+VITE_API_URL=https://<backend-real>
+VITE_WS_URL=wss://<backend-real>
 ```
 
-Depois execute:
+Não publique com `localhost`. O backend precisa incluir o domínio Netlify em `CORS_ORIGINS`. Não há segredos neste repositório.
 
-```bash
-npm install
-npm run dev
-```
+## Integração em outra máquina
 
-Operador e apresentador devem usar o mesmo identificador de sessão na URL. Por padrão, a sessão é `demo`. Para separar sessões, acrescente o parâmetro `?session=jornal-noite` à URL em ambas as telas.
+1. Backend escutando em `0.0.0.0:8000`, com Postgres persistente.
+2. Front com `VITE_API_URL` e `VITE_WS_URL` apontando para esse servidor.
+3. Mesmo `?session=` nas duas telas.
+4. HTTPS/WSS, CORS explícito e credenciais seguras em produção.
 
-### Testar em computadores diferentes na mesma rede
-
-1. Inicie o backend no computador servidor com `--host 0.0.0.0`.
-2. Descubra o endereço IP local do servidor (por exemplo, `192.168.1.20`).
-3. Configure no frontend `.env.local` com `VITE_API_URL=http://192.168.1.20:8000` e `VITE_WS_URL=ws://192.168.1.20:8000`.
-4. Inicie o frontend com `npm run dev -- --host 0.0.0.0`.
-5. Libere as portas 8000 e 5173 no firewall da rede, se necessário.
-6. Abra o endereço Vite do computador servidor nos dois computadores, usando a mesma sessão. Teste pausa, retomada, anterior, próxima e seleção manual.
-
-Não use `localhost` nas configurações de outro computador: ele apontaria para o próprio computador cliente. Em produção, configure HTTPS/WSS, autenticação e CORS com origens explícitas.
-
-### Escopo e limitações atuais
-
-- O backend mantém o estado em memória: ele é compartilhado entre clientes conectados ao mesmo processo, mas é perdido quando o servidor reinicia. Não use múltiplos workers sem trocar o armazenamento por Redis ou outro mecanismo compartilhado.
-- A reconexão tenta recuperar o estado atual da sessão.
-- A conexão real com iNEWS, o áudio, a transcrição e a IA para identificar mudanças de assunto continuam fora desta etapa.
-- A implementação de rede foi adicionada em uma branch de funcionalidade para revisão antes de integrar à branch principal.
+O backend é a fonte de verdade da sessão compartilhada; reconexões recuperam o último estado persistido. A lista de WebSockets é por processo, então use uma única instância até existir um broker pub/sub distribuído.
