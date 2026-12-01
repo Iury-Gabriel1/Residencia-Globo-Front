@@ -51,6 +51,7 @@
 .mobile-tp-identity { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mobile-tp-identity strong { font-size: 13px; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mobile-tp-identity span { font-size: 10px; color: var(--tp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mobile-tp-brand { flex: 0 0 auto; color: var(--tp-muted); font-size: 9px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .72; }
 .mobile-tp-status { display: flex; align-items: center; gap: 6px; }
 .mobile-sync, .mobile-awake { font-size: 9px; padding: 4px 6px; border-radius: 999px; border: 1px solid var(--tp-line); white-space: nowrap; }
 .mobile-sync.connected { color: #86efac; border-color: #166534; }

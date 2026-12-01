@@ -100,6 +100,12 @@ describe('App com eventos reais do backend', () => {
     window.history.replaceState(null, '', '/')
   })
 
+  it('identifica o produto discretamente como Dicta', () => {
+    render(<App />)
+
+    expect(screen.getAllByLabelText('Dicta').length).toBeGreaterThan(0)
+  })
+
   it('abre diretamente o teleprompter mobile somente leitura quando solicitado pela URL', () => {
     window.history.replaceState(null, '', '/?view=presenter')
 

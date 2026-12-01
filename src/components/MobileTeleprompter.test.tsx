@@ -64,6 +64,7 @@ describe('teleprompter mobile do apresentador', () => {
     renderPresenter()
 
     expect(screen.getByTestId('mobile-teleprompter')).toBeTruthy()
+    expect(screen.getByLabelText('Dicta')).toBeTruthy()
     expect(screen.getByText('Primeira matéria')).toBeTruthy()
     expect(screen.getByText(/Bloco A · página 1\/1/)).toBeTruthy()
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('35')

@@ -335,6 +335,7 @@ export function MobileTeleprompter({
           <strong>{story.headline}</strong>
           <span>{page.label} · página {pageIndex + 1}/{story.pages.length}</span>
         </div>
+        <span className="mobile-tp-brand" aria-label="Dicta">Dicta</span>
       </header>
 
       {updateNotice && <div className="mobile-update" role="status">Roteiro atualizado pelo operador</div>}

@@ -1,4 +1,4 @@
-# Teleprompter — interface do operador e do apresentador
+# Dicta — interface do operador e do apresentador
 
 React + TypeScript + Vite com sincronização em tempo real pelo backend FastAPI em `../Residencia-Globo-Back`.
 

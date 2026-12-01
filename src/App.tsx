@@ -1366,8 +1366,8 @@ function App() {
 
   return <div className="app">
     <header className="topbar">
-      <div className="brand"><div className="brand-mark">T</div><div><strong>Teleprompter</strong><span>Console do operador</span></div></div>
-      <div className="top-meta"><span className="environment">SESSÃO {sessionId}</span><span className={`connection ${realtime.status === 'connected' ? 'online' : ''}`}>● {realtime.status === 'connected' ? 'Tempo real · conectado' : realtime.status === 'reconnecting' ? 'Reconectando…' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando…'}</span><button className="secondary small" onClick={openMobilePresenter}>Abrir teleprompter mobile</button><span className="avatar">TP</span></div>
+      <div className="brand" aria-label="Dicta"><div className="brand-mark">D</div><div><strong>Dicta</strong><span>Console do operador</span></div></div>
+      <div className="top-meta"><span className="environment">SESSÃO {sessionId}</span><span className={`connection ${realtime.status === 'connected' ? 'online' : ''}`}>● {realtime.status === 'connected' ? 'Tempo real · conectado' : realtime.status === 'reconnecting' ? 'Reconectando…' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando…'}</span><button className="secondary small" onClick={openMobilePresenter}>Abrir teleprompter mobile</button><span className="avatar" aria-label="Dicta">D</span></div>
     </header>
 
     <nav className="tabs" aria-label="Navegação principal">
@@ -1585,7 +1585,7 @@ function App() {
 
     {tab === 'Apresentador' && <main className="presenter-mode" style={{ backgroundColor: preferences.highContrast ? '#000000' : preferences.backgroundColor, color: preferences.highContrast ? '#ffffff' : preferences.textColor, fontFamily: preferences.fontFamily }}>
       <header className="presenter-header">
-        <div className="brand"><div className="brand-mark">T</div><div><strong>Teleprompter</strong><span>Modo do apresentador</span></div></div>
+        <div className="brand" aria-label="Dicta"><div className="brand-mark">D</div><div><strong>Dicta</strong><span>Modo do apresentador</span></div></div>
         <div className="presenter-status"><span className={`pill ${realtime.status === 'connected' ? 'green' : 'yellow'}`}>● {realtime.status === 'connected' ? 'Sincronizado em tempo real' : realtime.status === 'reconnecting' ? 'Reconectando ao servidor' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando ao servidor'}</span><span>Sessão {sessionId} · {story.code} · {story.headline}</span></div>
         <div className="presenter-header-actions"><label className="presenter-story-picker">Matéria<select aria-label="Selecionar matéria do roteiro" value={selectedStory} onChange={e => chooseStory(Number(e.target.value))}>{editorialStories.map((item, index) => <option key={item.id} value={index}>{item.code} · {item.headline}</option>)}</select></label><button className="secondary" onClick={() => setShowReadingSettings(value => !value)} aria-expanded={showReadingSettings} aria-controls="reading-settings">{showReadingSettings ? 'Fechar personalização' : 'Personalizar leitura'}</button><button className="secondary manual-control-button" onClick={takeManualControl}>Assumir controle</button><button className="secondary" onClick={() => setTab('Operação ao vivo')}>Voltar ao operador</button></div>
       </header>
