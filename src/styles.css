@@ -75,6 +75,12 @@
 .presenter-mode button,.presenter-mode select,.presenter-mode input{font-family:inherit}
 .presenter-mode button{min-height:44px}
 .presenter-mode button:focus-visible,.presenter-mode input:focus-visible,.presenter-mode select:focus-visible,.presenter-reading:focus-visible{outline:3px solid #facc15;outline-offset:3px}
+
+.reorder-story-row{padding:6px;gap:5px}
+.reorder-story-select{display:flex;align-items:center;gap:8px;flex:1;min-width:0;border:0;background:transparent;color:inherit;text-align:left}
+.reorder-control,.editor-page-move{touch-action:manipulation}
+.reorder-control{width:28px;height:28px;border:1px solid #2b354b;border-radius:5px;background:#20283c;color:#d9dff0}
+.reorder-control:disabled{opacity:.35}
 .presenter-reading h1,.presenter-reading h2,.presenter-reading p{font-family:inherit}
 .presenter-reading .presenter-cue{color:inherit;opacity:.78}
 .presenter-progress-label{color:inherit;opacity:.85}
