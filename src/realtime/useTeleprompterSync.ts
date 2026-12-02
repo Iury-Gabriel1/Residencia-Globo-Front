@@ -61,6 +61,11 @@ const WS_URL = (import.meta.env.VITE_WS_URL as string | undefined)?.replace(/\/$
 const SYNC_DEBOUNCE_MS = 250
 const MAX_TRACKED_MESSAGE_IDS = 300
 
+function reconnectDelay(baseDelay: number) {
+  const jitter = 0.85 + Math.random() * 0.3
+  return Math.min(10000, Math.round(baseDelay * jitter))
+}
+
 function websocketUrl(sessionId: string) {
   if (WS_URL) return `${WS_URL}/ws/${encodeURIComponent(sessionId)}`
   if (API_URL) {
@@ -136,7 +141,7 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignme
         socket = new WebSocket(websocketUrl(sessionId))
       } catch {
         setStatus('offline')
-        retryTimer = window.setTimeout(connect, retryDelay)
+        retryTimer = window.setTimeout(connect, reconnectDelay(retryDelay))
         retryDelay = Math.min(retryDelay * 1.7, 10000)
         return
       }
@@ -188,7 +193,7 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignme
         clearSyncTimer()
         if (disposed) return
         setStatus('reconnecting')
-        retryTimer = window.setTimeout(connect, retryDelay)
+        retryTimer = window.setTimeout(connect, reconnectDelay(retryDelay))
         retryDelay = Math.min(retryDelay * 1.7, 10000)
       }
     }

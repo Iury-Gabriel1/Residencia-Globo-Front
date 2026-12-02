@@ -242,6 +242,7 @@ function App() {
   const liveStopTimerRef = useRef<number | null>(null)
   const liveReconnectTimerRef = useRef<number | null>(null)
   const liveReconnectAttemptsRef = useRef(0)
+  const liveHeartbeatRef = useRef<number | null>(null)
   const livePausedRef = useRef(false)
   const liveSamplesInTurnRef = useRef(0)
   const liveSilenceSamplesRef = useRef(0)
@@ -255,6 +256,17 @@ function App() {
   const liveCompletedItemIdsRef = useRef<Set<string>>(new Set())
   const liveStopWaitingForCommitRef = useRef(false)
   const liveLastEvaluatedSpeechRef = useRef('')
+  const livePendingAudioRef = useRef<Array<{ type: 'append' | 'commit'; audio?: string; segmentId?: string; sequence: number }>>([])
+  if (livePendingAudioRef.current.length === 0) {
+    try {
+      const saved = JSON.parse(localStorage.getItem('dicta-live-audio-queue-v1') || '[]')
+      livePendingAudioRef.current = Array.isArray(saved) ? saved.slice(-250) : []
+    } catch {
+      livePendingAudioRef.current = []
+    }
+  }
+  const liveSegmentSequenceRef = useRef(0)
+  const liveCurrentSegmentIdRef = useRef('')
   const alignmentCursorRef = useRef(0)
   const alignmentTargetRef = useRef('')
   const [speed, setSpeed] = useState(() => { try { const saved = localStorage.getItem(PREFERENCES_KEY); return saved ? Number(JSON.parse(saved).speed) || 1 : 1 } catch { return 1 } })
@@ -301,6 +313,7 @@ function App() {
     liveTranscribingRef.current = false
     if (liveStopTimerRef.current !== null) window.clearTimeout(liveStopTimerRef.current)
     if (liveReconnectTimerRef.current !== null) window.clearTimeout(liveReconnectTimerRef.current)
+    if (liveHeartbeatRef.current !== null) window.clearInterval(liveHeartbeatRef.current)
     if (scrollSyncTimer.current !== null) window.clearTimeout(scrollSyncTimer.current)
     liveAudioProcessorRef.current?.disconnect()
     liveAudioSourceRef.current?.disconnect()
@@ -979,11 +992,78 @@ function App() {
     liveTranscriptionSocketRef.current?.close()
   }
 
+  function createLiveSegmentId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+    return `seg-${Date.now().toString(36)}-${(++liveSegmentSequenceRef.current).toString(36)}`
+  }
+
+  function sendOrQueueLiveMessage(socket: WebSocket | null, payload: {
+    type: 'append' | 'commit'
+    audio?: string
+    segmentId?: string
+  }) {
+    liveSegmentSequenceRef.current += 1
+    const queued = { ...payload, sequence: liveSegmentSequenceRef.current }
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      livePendingAudioRef.current.push(queued)
+      if (livePendingAudioRef.current.length > 250) livePendingAudioRef.current.shift()
+      try {
+        localStorage.setItem('dicta-live-audio-queue-v1', JSON.stringify(livePendingAudioRef.current))
+      } catch {
+        // A fila em memória continua ativa mesmo sem storage persistente.
+      }
+      setLiveFollowState('RECONEXAO')
+      return false
+    }
+    if (queued.type === 'append') {
+      socket.send(JSON.stringify({
+        type: 'input_audio_buffer.append',
+        audio: queued.audio,
+        segment_id: queued.segmentId,
+        sequence: queued.sequence,
+      }))
+    } else {
+      socket.send(JSON.stringify({
+        type: 'input_audio_buffer.commit',
+        segment_id: queued.segmentId,
+        sequence: queued.sequence,
+      }))
+    }
+    return true
+  }
+
+  function flushPendingLiveAudio(socket: WebSocket) {
+    if (socket.readyState !== WebSocket.OPEN) return
+    const pending = livePendingAudioRef.current.splice(0)
+    for (const queued of pending) {
+      if (queued.type === 'append') {
+        socket.send(JSON.stringify({
+          type: 'input_audio_buffer.append',
+          audio: queued.audio,
+          segment_id: queued.segmentId,
+          sequence: queued.sequence,
+        }))
+      } else {
+        socket.send(JSON.stringify({
+          type: 'input_audio_buffer.commit',
+          segment_id: queued.segmentId,
+          sequence: queued.sequence,
+        }))
+      }
+    }
+    try {
+      localStorage.removeItem('dicta-live-audio-queue-v1')
+    } catch {
+      // Storage é opcional para recuperação.
+    }
+  }
+
   function setupLiveAudioCapture() {
     const stream = liveAudioStreamRef.current
     const audioContext = liveAudioContextRef.current
     const socket = liveTranscriptionSocketRef.current
     if (!stream || !audioContext || !socket || liveAudioProcessorRef.current) return
+    if (!liveCurrentSegmentIdRef.current) liveCurrentSegmentIdRef.current = createLiveSegmentId()
 
     const source = audioContext.createMediaStreamSource(stream)
     const processor = audioContext.createScriptProcessor(4096, 1, 1)
@@ -994,7 +1074,7 @@ function App() {
       const output = event.outputBuffer.getChannelData(0)
       output.fill(0)
 
-      if (!liveTranscribingRef.current || !liveTranscriptionReadyRef.current || socket.readyState !== WebSocket.OPEN) return
+      if (!liveTranscribingRef.current || !liveTranscriptionReadyRef.current) return
       const encoded = encodePcm16Base64(input, audioContext.sampleRate)
       if (!encoded.audio) return
 
@@ -1012,7 +1092,11 @@ function App() {
         setLiveFollowState('OUVINDO')
         if (!liveTurnHasSpeechRef.current) {
           for (const chunk of livePreRollChunksRef.current) {
-            socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.audio }))
+            sendOrQueueLiveMessage(socket, {
+              type: 'append',
+              audio: chunk.audio,
+              segmentId: liveCurrentSegmentIdRef.current,
+            })
             liveSamplesInTurnRef.current += chunk.samples
           }
           livePreRollChunksRef.current = []
@@ -1020,10 +1104,18 @@ function App() {
         }
         liveTurnHasSpeechRef.current = true
         liveSilenceSamplesRef.current = 0
-        socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: encoded.audio }))
+        sendOrQueueLiveMessage(socket, {
+          type: 'append',
+          audio: encoded.audio,
+          segmentId: liveCurrentSegmentIdRef.current,
+        })
         liveSamplesInTurnRef.current += encoded.samples
       } else if (liveTurnHasSpeechRef.current) {
-        socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: encoded.audio }))
+        sendOrQueueLiveMessage(socket, {
+          type: 'append',
+          audio: encoded.audio,
+          segmentId: liveCurrentSegmentIdRef.current,
+        })
         liveSamplesInTurnRef.current += encoded.samples
         liveSilenceSamplesRef.current += encoded.samples
       } else {
@@ -1041,7 +1133,11 @@ function App() {
       const reachedProgressInterval = liveSamplesInTurnRef.current >=
         LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_MAX_SEGMENT_SECONDS
       if (reachedSpeechPause || reachedProgressInterval) {
-        socket.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
+        sendOrQueueLiveMessage(socket, {
+          type: 'commit',
+          segmentId: liveCurrentSegmentIdRef.current,
+        })
+        liveCurrentSegmentIdRef.current = createLiveSegmentId()
         liveSamplesInTurnRef.current = 0
         liveSilenceSamplesRef.current = 0
         liveTurnHasSpeechRef.current = false
@@ -1116,6 +1212,8 @@ function App() {
     })
     livePendingItemIdsRef.current.clear()
     liveCompletedItemIdsRef.current.clear()
+    if (!preserveContext) livePendingAudioRef.current = []
+    liveCurrentSegmentIdRef.current = createLiveSegmentId()
     liveStopWaitingForCommitRef.current = false
     liveFinalizingRef.current = false
     setLiveFinalizing(false)
@@ -1184,6 +1282,16 @@ function App() {
       socket.onopen = () => {
         setLiveFollowState(preserveContext ? 'RECONEXAO' : 'INICIALIZANDO')
         setLiveTranscriptionStatus('Conectado. Preparando a transcrição em tempo real…')
+        flushPendingLiveAudio(socket)
+        if (liveHeartbeatRef.current !== null) window.clearInterval(liveHeartbeatRef.current)
+        liveHeartbeatRef.current = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({
+              type: 'ping',
+              timestamp: new Date().toISOString(),
+            }))
+          }
+        }, 15000)
       }
       socket.onmessage = event => {
         if (liveTranscriptionSocketRef.current !== socket) return
@@ -1202,7 +1310,9 @@ function App() {
           return
         }
 
-        if (message.type === 'session.updated' || message.type === 'transcription_session.updated') {
+        if (message.type === 'pong') {
+          setLiveFollowState(liveTranscribingRef.current ? 'ACOMPANHANDO' : 'AGUARDANDO_FALA')
+        } else if (message.type === 'session.updated' || message.type === 'transcription_session.updated') {
           if (liveTranscriptionReadyRef.current) return
           try {
             const currentScript = currentAlignmentScript()
@@ -1269,6 +1379,10 @@ function App() {
       socket.onerror = () => setLiveTranscriptionStatus('Falha na conexão com o serviço de transcrição.')
       socket.onclose = () => {
         if (liveTranscriptionSocketRef.current !== socket) return
+        if (liveHeartbeatRef.current !== null) {
+          window.clearInterval(liveHeartbeatRef.current)
+          liveHeartbeatRef.current = null
+        }
         const wasActive = liveTranscribingRef.current
         liveTranscriptionSocketRef.current = null
         releaseLiveAudio()
@@ -1314,6 +1428,10 @@ function App() {
       window.clearTimeout(liveReconnectTimerRef.current)
       liveReconnectTimerRef.current = null
     }
+    if (liveHeartbeatRef.current !== null) {
+      window.clearInterval(liveHeartbeatRef.current)
+      liveHeartbeatRef.current = null
+    }
     liveTranscribingRef.current = false
     setLiveTranscribing(false)
     setLiveFollowState('DESATIVADO')
@@ -1324,7 +1442,11 @@ function App() {
     liveStopWaitingForCommitRef.current = hasAudioToCommit
     setLiveFinalizing(shouldWaitForFinalTranscription)
     if (hasAudioToCommit && socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
+      sendOrQueueLiveMessage(socket, {
+        type: 'commit',
+        segmentId: liveCurrentSegmentIdRef.current,
+      })
+      liveCurrentSegmentIdRef.current = createLiveSegmentId()
     }
     liveSamplesInTurnRef.current = 0
     liveTurnHasSpeechRef.current = false
@@ -1345,7 +1467,11 @@ function App() {
     if (!liveTranscribingRef.current) return
     const socket = liveTranscriptionSocketRef.current
     if (liveTurnHasSpeechRef.current && liveSamplesInTurnRef.current > 0 && socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
+      sendOrQueueLiveMessage(socket, {
+        type: 'commit',
+        segmentId: liveCurrentSegmentIdRef.current,
+      })
+      liveCurrentSegmentIdRef.current = createLiveSegmentId()
     }
     livePausedRef.current = true
     liveTranscribingRef.current = false

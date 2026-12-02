@@ -28,6 +28,9 @@ The live speech flow uses:
 - Preserved the existing one-click button and integrated start, capture, ASR, alignment, events and metrics.
 - Added PPM and improvisation count to the operator control.
 - Preserved manual controls and automatic scrolling.
+- Added stable segment IDs and replay deduplication.
+- Added a pending-audio queue persisted temporarily in the browser during reconnection.
+- Added ASR WebSocket heartbeat and jittered synchronization reconnection.
 
 ## Behavior
 
