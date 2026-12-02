@@ -30,6 +30,9 @@ The active ASR engine is `faster-whisper`, in `uninitialized` state. The Nemotro
 - Confirmed CORS preflight now returns `200` and allows `dictaa` as an explicit origin.
 - Added the confirmed Railway HTTPS and WSS domains as frontend fallbacks.
 - Removed the production risk of relying on `localhost` when Netlify build variables are unavailable.
+- Configured `GEMINI_API_KEY` as a sealed Railway variable.
+- Configured `GEMINI_MODEL=gemini-3.5-transcribe-live`.
+- Fixed Gemini PCM conversion and removed an SDK-incompatible language configuration.
 
 No secret values are stored or documented here.
 
@@ -47,6 +50,8 @@ The published site is `dictaa`, linked to `Iury-Gabriel1/Residencia-Globo-Front`
 - Production frontend build: successful.
 - Production bundle: contains the Railway domain fallback and no production `localhost` or loopback URL.
 - Netlify public page: HTTP 200 and HTTPS.
+- Gemini ASR status reports the engine available.
+- A production Gemini transcription request returned HTTP 200; the fixture produced an empty transcription result.
 
 ## Pending external action
 
