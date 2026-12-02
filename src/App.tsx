@@ -15,7 +15,7 @@ type Tab = 'Preparar roteiro' | 'Editor de roteiro' | 'Operação ao vivo' | 'Im
 type ReadingPreferences = { fontFamily: string; backgroundColor: string; textColor: string; highContrast: boolean }
 const DEFAULT_PREFERENCES: ReadingPreferences = { fontFamily: 'Arial, Helvetica, sans-serif', backgroundColor: '#0d1322', textColor: '#f4f6fd', highContrast: false }
 const PREFERENCES_KEY = 'teleprompter-reading-preferences-v1'
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const API_URL = (import.meta.env.VITE_API_URL || 'https://residencia-globo-back-production.up.railway.app').replace(/\/$/, '')
 const LIVE_AUDIO_SAMPLE_RATE = 24000
 const LIVE_AUDIO_MAX_SEGMENT_SECONDS = 5
 

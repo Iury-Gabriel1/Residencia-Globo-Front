@@ -54,8 +54,10 @@ type Options = {
   onSpeechMetrics?: (metrics: SpeechMetrics) => void
 }
 
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
-const WS_URL = (import.meta.env.VITE_WS_URL as string | undefined)?.replace(/\/$/, '')
+const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ||
+  'https://residencia-globo-back-production.up.railway.app'
+const WS_URL = (import.meta.env.VITE_WS_URL as string | undefined)?.replace(/\/$/, '') ||
+  'wss://residencia-globo-back-production.up.railway.app'
 const SYNC_DEBOUNCE_MS = 250
 const MAX_TRACKED_MESSAGE_IDS = 300
 
