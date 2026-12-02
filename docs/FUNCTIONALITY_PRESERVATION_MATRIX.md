@@ -14,6 +14,7 @@
 | Navegacao | Busca global por palavra distintiva e troca estabilizada de materia/pagina | `App.tsx` |
 | Organizacao | Reordenacao de materias e paginas por arraste e botoes acessiveis | `App.tsx`, `pageOrder.ts` |
 | Improvisos | Texto original, fala reconhecida e status em historico persistente | `main.py`, `database.py`, `App.tsx` |
+| Editor | Limpar marcação selecionada, pagina, materia ou roteiro preservando texto e formatacao legitima | `ScriptText.tsx`, `App.tsx`, testes de sanitizacao |
 | Controle | Override manual e retorno explicito da IA | Comandos `take_control` e `resume_ai` |
 | Banco | PostgreSQL em producao e SQLite em testes | `database.py` |
 | Historico | Eventos, metricas, historico paginado e exportacao | API e testes backend |

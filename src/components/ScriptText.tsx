@@ -7,6 +7,12 @@ type ScriptEditorProps = {
   html?: string
   text: string
   onChange: (html: string, text: string) => void
+  onClearPage?: () => void
+  onClearStory?: () => void
+  onClearRundown?: () => void
+  onBeforeClearSelection?: () => void
+  onUndo?: () => void
+  onRedo?: () => void
 }
 
 const allowedTags = new Set(['BR', 'DIV', 'EM', 'I', 'MARK', 'P', 'STRONG', 'U', 'B'])
@@ -54,12 +60,26 @@ export function scriptTextFromHtml(value: string) {
   return Array.from(parsed.body.childNodes, text).join('').replace(/\n+$/, '')
 }
 
+function unwrapNode(node: Element) {
+  const parent = node.parentNode
+  if (!parent) return
+  while (node.firstChild) parent.insertBefore(node.firstChild, node)
+  parent.removeChild(node)
+}
+
+export function clearScriptMarkings(html: string) {
+  const parsed = new DOMParser().parseFromString(html, 'text/html')
+  const markings = Array.from(parsed.body.querySelectorAll('mark, u[data-kind="covered"]'))
+  for (const marking of markings.reverse()) unwrapNode(marking)
+  return sanitizeScriptHtml(parsed.body.innerHTML)
+}
+
 export function ScriptText({ html, text, className }: ScriptTextProps) {
   const safeHtml = sanitizeScriptHtml(html ?? escapeHtml(text).replace(/\n/g, '<br>'))
   return <div className={className} dangerouslySetInnerHTML={{ __html: safeHtml }} />
 }
 
-export function ScriptEditor({ label, html, text, onChange }: ScriptEditorProps) {
+export function ScriptEditor({ label, html, text, onChange, onClearPage, onClearStory, onClearRundown, onBeforeClearSelection, onUndo, onRedo }: ScriptEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null)
   const safeHtml = sanitizeScriptHtml(html ?? escapeHtml(text).replace(/\n/g, '<br>'))
 
@@ -76,6 +96,26 @@ export function ScriptEditor({ label, html, text, onChange }: ScriptEditorProps)
     const sanitized = sanitizeScriptHtml(editor.innerHTML)
     if (editor.innerHTML !== sanitized) editor.innerHTML = sanitized
     onChange(sanitized, scriptTextFromHtml(sanitized))
+  }
+
+  function clearSelectedMarkings() {
+    const editor = editorRef.current
+    const selection = window.getSelection()
+    if (!editor || !selection?.rangeCount || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    if (!editor.contains(range.commonAncestorContainer)) return
+    onBeforeClearSelection?.()
+    const fragment = range.extractContents()
+    const fragmentRoot = document.createElement('div')
+    fragmentRoot.append(fragment)
+    const fragmentMarkings = Array.from(fragmentRoot.querySelectorAll('mark, u[data-kind="covered"]'))
+    for (const marking of fragmentMarkings.reverse()) unwrapNode(marking)
+    range.insertNode(fragmentRoot)
+    while (fragmentRoot.firstChild) fragmentRoot.parentNode?.insertBefore(fragmentRoot.firstChild, fragmentRoot)
+    fragmentRoot.remove()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    publishChange()
   }
 
   function applyFormat(format: Format) {
@@ -101,6 +141,17 @@ export function ScriptEditor({ label, html, text, onChange }: ScriptEditorProps)
     <div className="format-toolbar" role="toolbar" aria-label={`Formatação de ${label}`}>
       <button type="button" className="secondary small" onMouseDown={event => event.preventDefault()} onClick={() => applyFormat('highlight')}>Marca-texto</button>
       <button type="button" className="secondary small" onMouseDown={event => event.preventDefault()} onClick={() => applyFormat('covered')}>Sublinhar nota coberta</button>
+      <details className="clear-markings-menu">
+        <summary className="secondary small" onMouseDown={event => event.preventDefault()}>Limpar marcações</summary>
+        <div className="clear-markings-options" role="menu">
+          <button type="button" role="menuitem" onMouseDown={event => event.preventDefault()} onClick={clearSelectedMarkings}>Trecho selecionado</button>
+          {onClearPage && <button type="button" role="menuitem" onMouseDown={event => event.preventDefault()} onClick={onClearPage}>Esta página</button>}
+          {onClearStory && <button type="button" role="menuitem" onMouseDown={event => event.preventDefault()} onClick={onClearStory}>Esta matéria</button>}
+          {onClearRundown && <button type="button" role="menuitem" onMouseDown={event => event.preventDefault()} onClick={onClearRundown}>Todo o roteiro</button>}
+        </div>
+      </details>
+      {onUndo && <button type="button" className="secondary small" onMouseDown={event => event.preventDefault()} onClick={onUndo}>Desfazer limpeza</button>}
+      {onRedo && <button type="button" className="secondary small" onMouseDown={event => event.preventDefault()} onClick={onRedo}>Refazer limpeza</button>}
     </div>
     <div
       ref={editorRef}

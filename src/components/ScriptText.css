@@ -38,6 +38,50 @@
   gap: 7px;
 }
 
+.clear-markings-menu {
+  position: relative;
+}
+
+.clear-markings-menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.clear-markings-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.clear-markings-options {
+  position: absolute;
+  z-index: 20;
+  display: grid;
+  min-width: 180px;
+  gap: 3px;
+  margin-top: 5px;
+  padding: 5px;
+  border: 1px solid #303a54;
+  border-radius: 6px;
+  background: #101626;
+  box-shadow: 0 12px 28px #0008;
+}
+
+.clear-markings-options button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #d8deed;
+  padding: 8px 9px;
+  text-align: left;
+  font-size: 10px;
+}
+
+.clear-markings-options button:hover,
+.clear-markings-options button:focus-visible {
+  background: #20283c;
+  outline: 2px solid var(--dicta-brand);
+  outline-offset: 1px;
+}
+
 .script-editor {
   min-height: 120px;
   padding: 12px;

@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { sanitizeScriptHtml, ScriptText } from './ScriptText'
+import { clearScriptMarkings, sanitizeScriptHtml, scriptTextFromHtml, ScriptText } from './ScriptText'
 
 describe('sanitização do roteiro', () => {
   it('remove marcação perigosa e preserva apenas formatação editorial', () => {
@@ -16,6 +16,16 @@ describe('sanitização do roteiro', () => {
     expect(safe).not.toMatch(/<script|onerror|href=|javascript:|<img|<a\b/i)
     expect(safe).toContain('<mark>destaque</mark>')
     expect(safe).toContain('<u data-kind="covered">nota coberta</u>')
+  })
+
+  it('limpa marcações sem apagar texto ou formatações legítimas', () => {
+    const html = '<p>Texto <mark>destaque</mark> <strong>forte</strong> <u data-kind="covered">nota</u> final.</p>'
+    const cleaned = clearScriptMarkings(html)
+
+    expect(cleaned).not.toContain('<mark')
+    expect(cleaned).not.toContain('data-kind="covered"')
+    expect(cleaned).toContain('<strong>forte</strong>')
+    expect(scriptTextFromHtml(cleaned)).toBe('Texto destaque forte nota final.')
   })
 
   it('renderiza texto simples sem interpretar HTML', () => {

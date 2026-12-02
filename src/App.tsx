@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import storyData from './data/stories.json'
 import { useTeleprompterSync, type SharedTeleprompterState } from './realtime/useTeleprompterSync'
 import type { RealtimeState, Story } from './types/script'
-import { ScriptEditor, ScriptText } from './components/ScriptText'
+import { clearScriptMarkings, ScriptEditor, scriptTextFromHtml, ScriptText } from './components/ScriptText'
 import { MobileTeleprompter } from './components/MobileTeleprompter'
 import { parseRundownJson } from './lib/rundown'
 import { adaptiveScrollStep, isSpeechAdvancing, smoothPpm, type SpeechMetrics } from './lib/adaptiveScroll'
@@ -247,6 +247,8 @@ function App() {
   const liveReconnectAttemptsRef = useRef(0)
   const liveHeartbeatRef = useRef<number | null>(null)
   const livePausedRef = useRef(false)
+  const markingUndoRef = useRef<Story[][]>([])
+  const markingRedoRef = useRef<Story[][]>([])
   const liveSamplesInTurnRef = useRef(0)
   const liveSilenceSamplesRef = useRef(0)
   const liveTurnHasSpeechRef = useRef(false)
@@ -664,6 +666,66 @@ function App() {
     setEditorialStories(current => current.map((item, index) => index === selectedStory
       ? { ...item, pages: item.pages.map((itemPage, page) => page === pageIndex ? { ...itemPage, ...patch } : itemPage) }
       : item))
+    setClassificationSaved(false)
+  }
+  function snapshotForMarkingUndo() {
+    markingUndoRef.current.push(JSON.parse(JSON.stringify(editorialStories)) as Story[])
+    if (markingUndoRef.current.length > 50) markingUndoRef.current.shift()
+    markingRedoRef.current = []
+  }
+  function undoMarkingCleanup() {
+    const previous = markingUndoRef.current.pop()
+    if (!previous) return
+    markingRedoRef.current.push(JSON.parse(JSON.stringify(editorialStories)) as Story[])
+    setEditorialStories(previous)
+    setClassificationSaved(false)
+  }
+  function redoMarkingCleanup() {
+    const next = markingRedoRef.current.pop()
+    if (!next) return
+    markingUndoRef.current.push(JSON.parse(JSON.stringify(editorialStories)) as Story[])
+    setEditorialStories(next)
+    setClassificationSaved(false)
+  }
+
+  function clearMarkingsInPage(pageToClean: Story['pages'][number]) {
+    const bodyHtml = pageToClean.bodyHtml
+      ? clearScriptMarkings(pageToClean.bodyHtml)
+      : undefined
+    const secondaryHtml = pageToClean.secondaryHtml
+      ? clearScriptMarkings(pageToClean.secondaryHtml)
+      : undefined
+    return {
+      ...pageToClean,
+      ...(bodyHtml !== undefined ? { bodyHtml, text: scriptTextFromHtml(bodyHtml) } : {}),
+      ...(secondaryHtml !== undefined ? { secondaryHtml, secondary: scriptTextFromHtml(secondaryHtml) } : {})
+    }
+  }
+  function clearCurrentPageMarkings() {
+    snapshotForMarkingUndo()
+    setEditorialStories(current => current.map((story, storyIndex) => storyIndex !== selectedStory
+      ? story
+      : {
+          ...story,
+          pages: story.pages.map((pageItem, pageIndexItem) =>
+            pageIndexItem === pageIndex ? clearMarkingsInPage(pageItem) : pageItem)
+        }))
+    setClassificationSaved(false)
+  }
+  function clearSelectedStoryMarkings() {
+    snapshotForMarkingUndo()
+    setEditorialStories(current => current.map((story, storyIndex) => storyIndex !== selectedStory
+      ? story
+      : { ...story, pages: story.pages.map(clearMarkingsInPage) }))
+    setClassificationSaved(false)
+  }
+  function clearRundownMarkings() {
+    if (!window.confirm('Limpar todas as marcações de todas as matérias e páginas do roteiro?')) return
+    snapshotForMarkingUndo()
+    setEditorialStories(current => current.map(story => ({
+      ...story,
+      pages: story.pages.map(clearMarkingsInPage)
+    })))
     setClassificationSaved(false)
   }
   function moveStoryPage(from: number, to: number) {
@@ -1744,12 +1806,24 @@ function App() {
             html={page.bodyHtml}
             text={page.text}
             onChange={(html, text) => updateCurrentPage({ bodyHtml: html, text })}
+            onClearPage={clearCurrentPageMarkings}
+            onClearStory={clearSelectedStoryMarkings}
+            onClearRundown={clearRundownMarkings}
+            onBeforeClearSelection={snapshotForMarkingUndo}
+            onUndo={undoMarkingCleanup}
+            onRedo={redoMarkingCleanup}
           />
           <ScriptEditor
             label="Texto complementar"
             html={page.secondaryHtml}
             text={page.secondary ?? ''}
             onChange={(html, text) => updateCurrentPage({ secondaryHtml: html, secondary: text })}
+            onClearPage={clearCurrentPageMarkings}
+            onClearStory={clearSelectedStoryMarkings}
+            onClearRundown={clearRundownMarkings}
+            onBeforeClearSelection={snapshotForMarkingUndo}
+            onUndo={undoMarkingCleanup}
+            onRedo={redoMarkingCleanup}
           />
           <div className="script-editor-toolbar">
             <button className="secondary" onClick={() => setTab('Apresentador')}>Abrir tela do TP</button>
