@@ -200,7 +200,7 @@ function App() {
   const [speechEvents, setSpeechEvents] = useState<SpeechEvent[]>([])
   const [eventsStatus, setEventsStatus] = useState('')
   const [asrStatus, setAsrStatus] = useState<AsrStatus | null>(null)
-  const [asrModel, setAsrModel] = useState<'whisper' | 'nemotron'>('whisper')
+  const [asrModel, setAsrModel] = useState<'whisper' | 'nemotron' | 'gemini'>('whisper')
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const recordingChunksRef = useRef<Blob[]>([])
@@ -1104,12 +1104,29 @@ function App() {
       }
       liveAudioContextRef.current = audioContext
       void audioContext.resume().catch(error => console.error('Não foi possível iniciar o áudio do microfone.', error))
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: { ideal: LIVE_AUDIO_SAMPLE_RATE },
+          sampleSize: { ideal: 16 }
+        }
+      })
       if (!liveTranscribingRef.current) {
         stream.getTracks().forEach(track => track.stop())
         return
       }
       liveAudioStreamRef.current = stream
+      stream.getAudioTracks().forEach(track => {
+        track.addEventListener('ended', () => {
+          if (liveTranscribingRef.current) {
+            setLiveTranscriptionStatus('O microfone foi desconectado pelo navegador ou pelo sistema.')
+            stopLiveTranscription()
+          }
+        }, { once: true })
+      })
       if (audioContext.state !== 'running') await audioContext.resume()
       if (!liveTranscribingRef.current) {
         releaseLiveAudio()
@@ -1266,7 +1283,15 @@ function App() {
 
     let stream: MediaStream | null = null
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: { ideal: LIVE_AUDIO_SAMPLE_RATE }
+        }
+      })
       const supportedMimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
         .find(mimeType => MediaRecorder.isTypeSupported(mimeType))
       const recorder = supportedMimeType
@@ -1478,9 +1503,10 @@ function App() {
           <h3>Transcrição de áudio</h3>
           <p className="muted">Compara os trechos reconhecidos ao roteiro e sinaliza possíveis omissões, repetições, retomadas e improvisos.</p>
           <label>Modelo de reconhecimento
-            <select value={asrModel} disabled={liveTranscribing || transcribing} onChange={event => setAsrModel(event.target.value as 'whisper' | 'nemotron')}>
+            <select value={asrModel} disabled={liveTranscribing || transcribing} onChange={event => setAsrModel(event.target.value as 'whisper' | 'nemotron' | 'gemini')}>
               <option value="whisper">Whisper (contingência estável)</option>
               <option value="nemotron">Nemotron 3.5 ASR (streaming)</option>
+              <option value="gemini">Gemini Live ASR</option>
             </select>
           </label>
           {asrStatus
