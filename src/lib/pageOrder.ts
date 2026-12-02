@@ -1,5 +1,13 @@
 import type { Page, Story } from '../types/script'
 
+export function moveStory(stories: Story[], from: number, to: number): Story[] {
+  if (from === to || from < 0 || to < 0 || from >= stories.length || to >= stories.length) return stories
+  const next = [...stories]
+  const [moved] = next.splice(from, 1)
+  next.splice(to, 0, moved)
+  return next
+}
+
 /** Move uma página preservando o objeto e o `id` estável. */
 export function movePage(pages: Page[], from: number, to: number): Page[] {
   if (from === to || from < 0 || to < 0 || from >= pages.length || to >= pages.length) return pages

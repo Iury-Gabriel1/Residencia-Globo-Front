@@ -7,7 +7,7 @@ import { MobileTeleprompter } from './components/MobileTeleprompter'
 import { parseRundownJson } from './lib/rundown'
 import { adaptiveScrollStep, isSpeechAdvancing, smoothPpm, type SpeechMetrics } from './lib/adaptiveScroll'
 import { anchorMatches, captureReadingAnchor, restoreReadingScroll, type ReadingAnchor } from './lib/readingAnchor'
-import { reorderStoriesPages } from './lib/pageOrder'
+import { moveStory as moveStoryInList, reorderStoriesPages } from './lib/pageOrder'
 import './components/ScriptText.css'
 
 const initialStories = storyData as Story[]
@@ -43,6 +43,9 @@ type SpeechEvent = {
   message: string
   storyId?: string
   pageId?: string
+  originalText?: string
+  spokenText?: string
+  status?: string
   createdAt?: string | null
 }
 
@@ -273,6 +276,8 @@ function App() {
   const [fontSize, setFontSize] = useState(() => { try { const saved = localStorage.getItem(PREFERENCES_KEY); return saved ? Number(JSON.parse(saved).fontSize) || 36 : 36 } catch { return 36 } })
   const [preferences, setPreferences] = useState<ReadingPreferences>(() => { try { const saved = localStorage.getItem(PREFERENCES_KEY); if (saved) { const parsed = JSON.parse(saved); return { ...DEFAULT_PREFERENCES, ...parsed.preferences } } } catch { /* usa os padrões */ } return DEFAULT_PREFERENCES })
   const [showReadingSettings, setShowReadingSettings] = useState(false)
+  const [draggedStoryId, setDraggedStoryId] = useState<string | null>(null)
+  const [draggedPageId, setDraggedPageId] = useState<string | null>(null)
   const [reviewedEventIds, setReviewedEventIds] = useState<number[]>([])
   const [operatorNote, setOperatorNote] = useState('')
   const [showExpanded, setShowExpanded] = useState(false)
@@ -678,6 +683,34 @@ function App() {
   function movePageDown(index: number) {
     moveStoryPage(index, index + 1)
   }
+  function moveStory(from: number, to: number) {
+    if (from === to || from < 0 || to < 0 || from >= editorialStories.length || to >= editorialStories.length) return
+    const anchoredStoryId = editorialStories[selectedStory]?.id
+    const anchoredPageId = page?.id
+    const next = moveStoryInList(editorialStories, from, to)
+    setEditorialStories(next)
+    if (anchoredStoryId) {
+      const nextStoryIndex = next.findIndex(item => item.id === anchoredStoryId)
+      if (nextStoryIndex >= 0) {
+        setSelectedStory(nextStoryIndex)
+        if (anchoredPageId) {
+          const nextPageIndex = next[nextStoryIndex].pages.findIndex(item => item.id === anchoredPageId)
+          if (nextPageIndex >= 0) setPageIndex(nextPageIndex)
+        }
+      }
+    }
+    setClassificationSaved(false)
+  }
+  function moveStoryUp(index: number) {
+    moveStory(index, index - 1)
+  }
+  function moveStoryDown(index: number) {
+    moveStory(index, index + 1)
+  }
+  function moveStoryById(storyId: string, targetIndex: number) {
+    const from = editorialStories.findIndex(item => item.id === storyId)
+    moveStory(from, targetIndex)
+  }
   async function resumeAiFollow() {
     const baseRevision = latestStateRef.current.revision ?? 0
     setResumeAiStatus('Retomando acompanhamento da IA…')
@@ -896,6 +929,58 @@ function App() {
         }
       }
       return
+    }
+
+    const commonDistinctiveWords = new Set(['hoje', 'vamos', 'apresentar', 'principal', 'objetivo', 'projeto', 'pessoas', 'cidade', 'manha', 'tarde', 'noite'])
+    const spokenTail = spokenWords.slice(-6).map(word => word.normalized).filter(word => word.length >= 6)
+    let distinctiveMatch: { storyIndex: number; pageIndex: number; target: NonNullable<ReturnType<typeof makeTarget>>; wordIndex: number } | null = null
+    for (const spokenWord of spokenTail.reverse()) {
+      if (commonDistinctiveWords.has(spokenWord)) continue
+      let globalOccurrences = 0
+      let targetMatch: { storyIndex: number; pageIndex: number; target: NonNullable<ReturnType<typeof makeTarget>>; wordIndex: number } | null = null
+      for (let storyIndex = 0; storyIndex < state.editorialStories.length; storyIndex++) {
+        const targetStory = state.editorialStories[storyIndex]
+        for (let targetPageIndex = 0; targetPageIndex < targetStory.pages.length; targetPageIndex++) {
+          const target = makeTarget(storyIndex, targetPageIndex)
+          if (!target) continue
+          const targetWords = getScriptWords(target.text).map(word => word.normalized)
+          const occurrences = targetWords.reduce((count, word) => count + (word === spokenWord ? 1 : 0), 0)
+          globalOccurrences += occurrences
+          if (occurrences === 1 && !targetMatch) {
+            targetMatch = {
+              storyIndex,
+              pageIndex: targetPageIndex,
+              target,
+              wordIndex: targetWords.indexOf(spokenWord)
+            }
+          }
+        }
+      }
+      if (globalOccurrences === 1 && targetMatch) {
+        distinctiveMatch = targetMatch
+        break
+      }
+    }
+    if (distinctiveMatch) {
+      const changedTarget = distinctiveMatch.target
+      const changedFromCurrent = changedTarget.key !== currentTarget.key
+      if (changedFromCurrent) {
+        setSelectedStory(distinctiveMatch.storyIndex)
+        setPageIndex(distinctiveMatch.pageIndex)
+        alignmentTargetRef.current = changedTarget.key
+        alignmentCursorRef.current = distinctiveMatch.wordIndex + 1
+        setScrollPosition(Math.min(1, (distinctiveMatch.wordIndex + 1) / Math.max(1, getScriptWords(changedTarget.text).length)))
+        setLiveSpeechAssessment({
+          message: `Correspondência distintiva identificada · ${changedTarget.story.headline} · ${changedTarget.page.label}`,
+          kind: 'match'
+        })
+        realtime.sendCommand('select_page', {
+          selectedStory: distinctiveMatch.storyIndex,
+          pageIndex: distinctiveMatch.pageIndex,
+          scrollPosition: Math.min(1, (distinctiveMatch.wordIndex + 1) / Math.max(1, getScriptWords(changedTarget.text).length))
+        })
+        return
+      }
     }
 
     for (let previousPageIndex = 0; previousPageIndex < state.pageIndex; previousPageIndex++) {
@@ -1674,13 +1759,42 @@ function App() {
         <aside className="panel script-editor-sidebar">
           <div className="panel-heading"><h3>Matérias</h3><span className="tiny muted">{editorialStories.length}</span></div>
           <div className="rundown-list">{editorialStories.map((item, index) =>
-            <button key={item.id} className={`rundown-item ${selectedStory === index ? 'selected' : ''}`} aria-pressed={selectedStory === index} onClick={() => chooseStory(index)}>
-              <span className="rundown-code">{item.code}</span><span className="rundown-copy"><strong>{item.headline}</strong><small>{item.pages.length} página(s)</small></span>
-            </button>)}
+            <div
+              key={item.id}
+              className={`rundown-item reorder-story-row ${selectedStory === index ? 'selected' : ''}`}
+              draggable
+              onDragStart={() => setDraggedStoryId(item.id)}
+              onDragOver={event => event.preventDefault()}
+              onDrop={() => {
+                if (draggedStoryId) moveStoryById(draggedStoryId, index)
+                setDraggedStoryId(null)
+              }}
+              onDragEnd={() => setDraggedStoryId(null)}
+            >
+              <button type="button" className="reorder-story-select" aria-pressed={selectedStory === index} onClick={() => chooseStory(index)}>
+                <span className="rundown-code">{item.code}</span><span className="rundown-copy"><strong>{item.headline}</strong><small>{item.pages.length} página(s)</small></span>
+              </button>
+              <button type="button" className="reorder-control" aria-label={`Mover ${item.headline} para cima`} disabled={index === 0} onClick={() => moveStoryUp(index)}>↑</button>
+              <button type="button" className="reorder-control" aria-label={`Mover ${item.headline} para baixo`} disabled={index === editorialStories.length - 1} onClick={() => moveStoryDown(index)}>↓</button>
+            </div>)}
           </div>
           <div className="panel-heading"><h3>Páginas</h3><span className="tiny muted">{story.pages.length}</span></div>
           <div className="editor-page-list">{story.pages.map((item, index) =>
-            <div key={item.id} className={`editor-page-row ${pageIndex === index ? 'selected' : ''}`} data-page-id={item.id}>
+            <div
+              key={item.id}
+              className={`editor-page-row ${pageIndex === index ? 'selected' : ''}`}
+              data-page-id={item.id}
+              draggable
+              onDragStart={() => setDraggedPageId(item.id)}
+              onDragOver={event => event.preventDefault()}
+              onDrop={() => {
+                if (!draggedPageId) return
+                const from = story.pages.findIndex(pageItem => pageItem.id === draggedPageId)
+                moveStoryPage(from, index)
+                setDraggedPageId(null)
+              }}
+              onDragEnd={() => setDraggedPageId(null)}
+            >
               <button type="button" className="editor-page-select" aria-pressed={pageIndex === index} onClick={() => choosePage(index)}>{index + 1}. {item.title}</button>
               <button type="button" className="editor-page-move" aria-label={`Mover ${item.title} para cima`} title="Mover para cima" disabled={index === 0} onClick={() => movePageUp(index)}>↑</button>
               <button type="button" className="editor-page-move" aria-label={`Mover ${item.title} para baixo`} title="Mover para baixo" disabled={index === story.pages.length - 1} onClick={() => movePageDown(index)}>↓</button>
@@ -1817,7 +1931,8 @@ function App() {
               const isReviewed = reviewedEventIds.includes(event.id)
               return <article className="panel" key={event.id}>
                 <div className="review-title"><div><h2>{story?.headline ?? 'Matéria não identificada'}</h2><p className="muted">Evento #{event.id} · {event.createdAt ? new Date(event.createdAt).toLocaleString('pt-BR') : 'horário indisponível'}</p></div><span className={`pill ${isReviewed ? 'green' : 'yellow'}`}>● {ASR_INTENT_LABELS[event.intent] ?? event.intent}</span></div>
-                <div className="transcript-box"><span>TRECHO TRANSCRITO · IMPROVISO</span><p>“{event.transcript || event.message}”</p></div>
+                {event.originalText && <div className="review-quote"><span>TRECHO ORIGINAL</span><p>“{event.originalText}”</p></div>}
+                <div className="transcript-box"><span>TRECHO TRANSCRITO · IMPROVISO</span><p>“{event.spokenText || event.transcript || event.message}”</p></div>
                 <p className="tiny muted">Confiança do alinhamento: {Math.round(event.confidence * 100)}% · {event.message}</p>
                 <button className={isReviewed ? 'secondary' : 'primary'} onClick={() => toggleReviewedEvent(event.id)}>{isReviewed ? 'Reabrir revisão' : '✓ Marcar como revisado'}</button>
               </article>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Page, Story } from '../types/script'
-import { findPageIndexById, movePage, reorderStoriesPages, reorderStoryPages } from './pageOrder'
+import { findPageIndexById, movePage, moveStory, reorderStoriesPages, reorderStoryPages } from './pageOrder'
 
 function page(id: string, title: string): Page {
   return { id, title, label: title, text: title, keywords: [] }
@@ -17,6 +17,12 @@ const story: Story = {
 }
 
 describe('reordenação de páginas com página ancorada', () => {
+  it('move uma matéria inteira preservando páginas e IDs', () => {
+    const other: Story = { ...story, id: 's2', code: 'A02', pages: [page('q1', 'Outra')] }
+    const moved = moveStory([story, other], 0, 1)
+    expect(moved.map(item => item.id)).toEqual(['s2', 's1'])
+    expect(moved[1].pages.map(item => item.id)).toEqual(['p1', 'p2', 'p3'])
+  })
   it('move a página mantendo os ids estáveis', () => {
     const moved = movePage(story.pages, 0, 2)
     expect(moved.map(item => item.id)).toEqual(['p2', 'p3', 'p1'])
