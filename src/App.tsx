@@ -24,6 +24,16 @@ type LiveSpeechAssessment = {
   message: string
   kind: 'waiting' | 'match' | 'omission' | 'repetition' | 'resumption' | 'improviso'
 }
+type LiveFollowState =
+  | 'DESATIVADO'
+  | 'INICIALIZANDO'
+  | 'AGUARDANDO_FALA'
+  | 'OUVINDO'
+  | 'RECONHECENDO'
+  | 'ACOMPANHANDO'
+  | 'PAUSADO'
+  | 'RECONEXAO'
+  | 'ERRO'
 
 type SpeechEvent = {
   id: number
@@ -160,6 +170,21 @@ function encodePcm16Base64(input: Float32Array, inputSampleRate: number) {
   return { audio: btoa(binary), samples: outputLength }
 }
 
+function liveFollowStateLabel(state: LiveFollowState) {
+  const labels: Record<LiveFollowState, string> = {
+    DESATIVADO: 'Acompanhamento desativado',
+    INICIALIZANDO: 'Inicializando acompanhamento',
+    AGUARDANDO_FALA: 'Aguardando fala',
+    OUVINDO: 'Acompanhamento ativo · ouvindo',
+    RECONHECENDO: 'Reconhecendo fala',
+    ACOMPANHANDO: 'Acompanhando o roteiro',
+    PAUSADO: 'Acompanhamento pausado',
+    RECONEXAO: 'Reconectando acompanhamento',
+    ERRO: 'Erro no acompanhamento'
+  }
+  return labels[state]
+}
+
 function contrastRatio(foreground: string, background: string) {
   const luminance = (hex: string) => {
     const value = hex.replace('#', '')
@@ -190,6 +215,7 @@ function App() {
   const [transcribing, setTranscribing] = useState(false)
   const [liveTranscribing, setLiveTranscribing] = useState(false)
   const [liveFinalizing, setLiveFinalizing] = useState(false)
+  const [liveFollowState, setLiveFollowState] = useState<LiveFollowState>('DESATIVADO')
   const [liveTranscriptionStatus, setLiveTranscriptionStatus] = useState('')
   const [liveTranscript, setLiveTranscript] = useState('')
   const [liveInputLevel, setLiveInputLevel] = useState(0)
@@ -214,6 +240,9 @@ function App() {
   const liveTranscribingRef = useRef(false)
   const liveFinalizingRef = useRef(false)
   const liveStopTimerRef = useRef<number | null>(null)
+  const liveReconnectTimerRef = useRef<number | null>(null)
+  const liveReconnectAttemptsRef = useRef(0)
+  const livePausedRef = useRef(false)
   const liveSamplesInTurnRef = useRef(0)
   const liveSilenceSamplesRef = useRef(0)
   const liveTurnHasSpeechRef = useRef(false)
@@ -271,6 +300,7 @@ function App() {
     mediaStreamRef.current?.getTracks().forEach(track => track.stop())
     liveTranscribingRef.current = false
     if (liveStopTimerRef.current !== null) window.clearTimeout(liveStopTimerRef.current)
+    if (liveReconnectTimerRef.current !== null) window.clearTimeout(liveReconnectTimerRef.current)
     if (scrollSyncTimer.current !== null) window.clearTimeout(scrollSyncTimer.current)
     liveAudioProcessorRef.current?.disconnect()
     liveAudioSourceRef.current?.disconnect()
@@ -979,6 +1009,7 @@ function App() {
       }
 
       if (hasVoice) {
+        setLiveFollowState('OUVINDO')
         if (!liveTurnHasSpeechRef.current) {
           for (const chunk of livePreRollChunksRef.current) {
             socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: chunk.audio }))
@@ -1026,6 +1057,8 @@ function App() {
     liveAudioProcessorRef.current = processor
     liveAudioGainRef.current = silentGain
     liveTranscriptionReadyRef.current = true
+    liveReconnectAttemptsRef.current = 0
+    setLiveFollowState('AGUARDANDO_FALA')
     setLiveTranscriptionStatus(`Microfone ativo. O ponto do roteiro atualiza por trechos de até ${LIVE_AUDIO_MAX_SEGMENT_SECONDS} segundos, sem desligar o microfone.`)
   }
 
@@ -1051,7 +1084,7 @@ function App() {
     }
   }
 
-  async function startLiveTranscription() {
+  async function startLiveTranscription(preserveContext = false) {
     if (liveTranscribingRef.current) return
     if (liveFinalizing) {
       setLiveTranscriptionStatus('Aguardando a última transcrição ser concluída.')
@@ -1068,12 +1101,15 @@ function App() {
 
     liveTranscribingRef.current = true
     setLiveTranscribing(true)
-    setLiveTranscript('')
+    setLiveFollowState('INICIALIZANDO')
+    setLiveTranscript(preserveContext ? liveTranscript : '')
     setLiveInputLevel(0)
     setLiveTranscriptionStatus('Aguardando permissão do microfone…')
-    liveItemOrderRef.current = []
-    liveItemTranscriptsRef.current = {}
-    liveLastEvaluatedSpeechRef.current = ''
+    if (!preserveContext) {
+      liveItemOrderRef.current = []
+      liveItemTranscriptsRef.current = {}
+      liveLastEvaluatedSpeechRef.current = ''
+    }
     setLiveSpeechAssessment({
       message: 'Microfone conectado. Aguardando a primeira fala…',
       kind: 'waiting'
@@ -1123,13 +1159,21 @@ function App() {
         track.addEventListener('ended', () => {
           if (liveTranscribingRef.current) {
             setLiveTranscriptionStatus('O microfone foi desconectado pelo navegador ou pelo sistema.')
+            setLiveFollowState('ERRO')
             stopLiveTranscription()
           }
         }, { once: true })
       })
+      livePausedRef.current = false
       if (audioContext.state !== 'running') await audioContext.resume()
       if (!liveTranscribingRef.current) {
         releaseLiveAudio()
+        return
+      }
+      if (preserveContext && liveTranscriptionSocketRef.current?.readyState === WebSocket.OPEN) {
+        setupLiveAudioCapture()
+        setLiveFollowState('AGUARDANDO_FALA')
+        setLiveTranscriptionStatus('Acompanhamento retomado. Microfone ativo e aguardando fala.')
         return
       }
 
@@ -1137,7 +1181,10 @@ function App() {
       socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:'
       const socket = new WebSocket(socketUrl)
       liveTranscriptionSocketRef.current = socket
-      socket.onopen = () => setLiveTranscriptionStatus('Conectado. Preparando a transcrição em tempo real…')
+      socket.onopen = () => {
+        setLiveFollowState(preserveContext ? 'RECONEXAO' : 'INICIALIZANDO')
+        setLiveTranscriptionStatus('Conectado. Preparando a transcrição em tempo real…')
+      }
       socket.onmessage = event => {
         if (liveTranscriptionSocketRef.current !== socket) return
         let message: {
@@ -1173,6 +1220,7 @@ function App() {
             stopLiveTranscription()
           }
         } else if (message.type === 'input_audio_buffer.committed' && message.item_id) {
+          setLiveFollowState('RECONHECENDO')
           setLiveTranscriptionStatus('Trecho enviado para transcrição; o microfone continua ativo.')
           if (!liveItemOrderRef.current.includes(message.item_id)) liveItemOrderRef.current.push(message.item_id)
           if (!liveCompletedItemIdsRef.current.has(message.item_id)) livePendingItemIdsRef.current.add(message.item_id)
@@ -1188,6 +1236,7 @@ function App() {
           updateLiveTranscriptAlignment()
         } else if (message.type === 'conversation.item.input_audio_transcription.completed' && message.item_id && typeof message.transcript === 'string') {
           liveItemTranscriptsRef.current[message.item_id] = message.transcript
+          setLiveFollowState(message.transcript.trim() ? 'ACOMPANHANDO' : 'AGUARDANDO_FALA')
           setLiveTranscriptionStatus(
             message.transcript.trim()
               ? 'Transcrição recebida; acompanhando o ponto do roteiro.'
@@ -1207,6 +1256,7 @@ function App() {
           closeLiveSocketAfterFinalTranscription()
         } else if (message.type === 'error') {
           const errorMessage = message.error?.message ?? message.message
+          setLiveFollowState('ERRO')
           setLiveTranscriptionStatus(errorMessage || 'O serviço local de transcrição retornou um erro.')
           liveTranscribingRef.current = false
           liveFinalizingRef.current = false
@@ -1226,7 +1276,19 @@ function App() {
         liveFinalizingRef.current = false
         setLiveTranscribing(false)
         setLiveFinalizing(false)
-        if (wasActive) setLiveTranscriptionStatus('A conexão foi encerrada. Inicie novamente para continuar o acompanhamento.')
+        if (wasActive && !livePausedRef.current) {
+          setLiveFollowState('RECONEXAO')
+          setLiveTranscriptionStatus('Conexão encerrada. Reconectando o acompanhamento automaticamente…')
+          liveReconnectAttemptsRef.current = Math.min(liveReconnectAttemptsRef.current + 1, 5)
+          if (liveReconnectTimerRef.current !== null) window.clearTimeout(liveReconnectTimerRef.current)
+          const delay = Math.min(800 * 1.7 ** liveReconnectAttemptsRef.current, 8000)
+          liveReconnectTimerRef.current = window.setTimeout(() => {
+            liveReconnectTimerRef.current = null
+            void startLiveTranscription(true)
+          }, delay)
+        } else if (livePausedRef.current) {
+          setLiveFollowState('PAUSADO')
+        }
       }
     } catch (error) {
       liveTranscribingRef.current = false
@@ -1239,14 +1301,22 @@ function App() {
       const message = error instanceof DOMException && error.name === 'NotAllowedError'
         ? 'Acesso ao microfone negado. Permita o uso do microfone nas configurações do navegador.'
         : error instanceof Error ? error.message : 'Não foi possível iniciar a transcrição em tempo real.'
+      setLiveFollowState('ERRO')
       setLiveTranscriptionStatus(message)
     }
   }
 
   function stopLiveTranscription() {
-    if (!liveTranscribingRef.current) return
+    if (!liveTranscribingRef.current && !livePausedRef.current) return
+    livePausedRef.current = false
+    liveReconnectAttemptsRef.current = 0
+    if (liveReconnectTimerRef.current !== null) {
+      window.clearTimeout(liveReconnectTimerRef.current)
+      liveReconnectTimerRef.current = null
+    }
     liveTranscribingRef.current = false
     setLiveTranscribing(false)
+    setLiveFollowState('DESATIVADO')
     const socket = liveTranscriptionSocketRef.current
     const hasAudioToCommit = liveTurnHasSpeechRef.current && liveSamplesInTurnRef.current > 0
     const shouldWaitForFinalTranscription = hasAudioToCommit || livePendingItemIdsRef.current.size > 0
@@ -1269,6 +1339,30 @@ function App() {
       liveTranscriptionSocketRef.current?.close()
       liveStopTimerRef.current = null
     }, shouldWaitForFinalTranscription ? 180_000 : 0)
+  }
+
+  function pauseLiveTranscription() {
+    if (!liveTranscribingRef.current) return
+    const socket = liveTranscriptionSocketRef.current
+    if (liveTurnHasSpeechRef.current && liveSamplesInTurnRef.current > 0 && socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
+    }
+    livePausedRef.current = true
+    liveTranscribingRef.current = false
+    setLiveTranscribing(false)
+    setLiveFollowState('PAUSADO')
+    liveSamplesInTurnRef.current = 0
+    liveSilenceSamplesRef.current = 0
+    liveTurnHasSpeechRef.current = false
+    livePreRollChunksRef.current = []
+    livePreRollSamplesRef.current = 0
+    releaseLiveAudio()
+    setLiveTranscriptionStatus('Acompanhamento pausado. Posição, transcrição e histórico foram preservados.')
+  }
+
+  function resumeLiveTranscription() {
+    if (!livePausedRef.current) return
+    void startLiveTranscription(true)
   }
 
   async function startAudioRecording() {
@@ -1515,10 +1609,14 @@ function App() {
               )}</div>
             : <p className="tiny muted">Status da ASR indisponível no momento.</p>}
           <div className="audio-record-controls">
-            <button className="primary full" disabled={liveTranscribing || liveFinalizing} onClick={() => void startLiveTranscription()}>{liveTranscribing ? 'Microfone acompanhando o roteiro' : liveFinalizing ? 'Finalizando transcrição…' : 'Iniciar acompanhamento ao vivo'}</button>
-            <button className="secondary full" disabled={!liveTranscribing} onClick={stopLiveTranscription}>Parar acompanhamento</button>
+            <button className="primary full" disabled={liveTranscribing || liveFinalizing || liveFollowState === 'PAUSADO'} onClick={() => void startLiveTranscription()}>{liveTranscribing ? liveFollowStateLabel(liveFollowState) : liveFinalizing ? 'Finalizando transcrição…' : 'Acompanhamento de fala'}</button>
+            {liveFollowState === 'PAUSADO'
+              ? <button className="secondary full" onClick={resumeLiveTranscription}>Retomar acompanhamento</button>
+              : <button className="secondary full" disabled={!liveTranscribing} onClick={pauseLiveTranscription}>Pausar acompanhamento</button>}
+            <button className="secondary full" disabled={!liveTranscribing && liveFollowState !== 'PAUSADO'} onClick={stopLiveTranscription}>Encerrar acompanhamento</button>
           </div>
           {liveTranscriptionStatus && <p className="transcription-status" role="status" aria-live="polite">{liveTranscriptionStatus}</p>}
+          <p className="tiny muted">{liveFollowStateLabel(liveFollowState)} · PPM {speechMetrics?.ppm ? Math.round(speechMetrics.ppm) : '—'} · Improvisos {speechEvents.filter(event => event.intent === 'improvisation').length}</p>
           {liveTranscript && <div className="live-transcript-preview">{liveTranscript}</div>}
           <div className="audio-record-controls">
             <button className="primary full" disabled={recording || transcribing || liveTranscribing} onClick={() => void startAudioRecording()}>{recording ? 'Gravando pelo microfone…' : 'Gravar para transcrever depois'}</button>
@@ -1632,7 +1730,7 @@ function App() {
         <div className="presenter-meta"><span>{story.category.toUpperCase()} · TOM: {story.tone.toUpperCase()} · {page.label}</span><span>Página {pageIndex + 1} de {story.pages.length}</span></div>
         {story.alertLevel && story.alertLevel !== 'none' && <div className={`presenter-editorial-alert ${story.alertLevel}`} role="status"><strong>{story.category}: {story.tone}</strong><span>{story.guidance}</span></div>}
         <section className={`presenter-speech-caption ${liveSpeechAssessment.kind}`} aria-label="Fala reconhecida ao vivo" aria-live="polite">
-          <div className="presenter-speech-caption-heading"><strong>FALA RECONHECIDA</strong><span>{liveTranscribing ? 'MICROFONE ATIVO' : 'MICROFONE DESATIVADO'}</span></div>
+          <div className="presenter-speech-caption-heading"><strong>FALA RECONHECIDA</strong><span>{liveFollowStateLabel(liveFollowState)}</span></div>
           <p>{liveTranscript || 'O que você falar aparecerá aqui quando iniciar o microfone.'}</p>
           <small>{liveSpeechAssessment.message}</small>
           <div className="presenter-mic-meter" role="meter" aria-label="Nível de entrada do microfone" aria-valuemin={0} aria-valuemax={100} aria-valuenow={liveInputLevel}>
@@ -1658,9 +1756,11 @@ function App() {
       <section className="presenter-controls" aria-label="Controles do teleprompter">
         <div className="presenter-live-follow">
           <div><strong>Acompanhamento pela fala</strong><p className="tiny muted">A fala é comparada aos roteiros carregados; outro roteiro pode ser selecionado automaticamente quando identificado.</p></div>
-          {liveTranscribing
-            ? <button className="secondary" onClick={stopLiveTranscription}>Parar microfone</button>
-            : <button className="secondary" disabled={liveFinalizing} onClick={() => void startLiveTranscription()}>{liveFinalizing ? 'Finalizando transcrição…' : 'Iniciar pelo microfone'}</button>}
+          {liveFollowState === 'PAUSADO'
+            ? <button className="secondary" onClick={resumeLiveTranscription}>Retomar acompanhamento</button>
+            : liveTranscribing
+              ? <><button className="secondary" onClick={pauseLiveTranscription}>Pausar</button><button className="secondary" onClick={stopLiveTranscription}>Encerrar</button></>
+              : <button className="secondary" disabled={liveFinalizing} onClick={() => void startLiveTranscription()}>{liveFinalizing ? 'Finalizando transcrição…' : 'Acompanhamento de fala'}</button>}
           {liveTranscriptionStatus && <p className="transcription-status" role="status" aria-live="polite">{liveTranscriptionStatus}</p>}
         </div>
         <div className="presenter-transport">

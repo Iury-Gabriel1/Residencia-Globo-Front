@@ -106,6 +106,13 @@ describe('App com eventos reais do backend', () => {
     expect(screen.getAllByLabelText('Dicta').length).toBeGreaterThan(0)
   })
 
+  it('oferece o acompanhamento de fala como controle central único', () => {
+    render(<App />)
+
+    expect(screen.getAllByRole('button', { name: 'Acompanhamento de fala' }).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Acompanhamento desativado/i).length).toBeGreaterThan(0)
+  })
+
   it('abre diretamente o teleprompter mobile somente leitura quando solicitado pela URL', () => {
     window.history.replaceState(null, '', '/?view=presenter')
 
