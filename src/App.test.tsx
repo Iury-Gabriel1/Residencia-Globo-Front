@@ -104,6 +104,7 @@ describe('App com eventos reais do backend', () => {
     render(<App />)
 
     expect(screen.getAllByLabelText('Dicta').length).toBeGreaterThan(0)
+    expect(document.querySelector('.brand-mark')).toBeNull()
   })
 
   it('oferece o acompanhamento de fala como controle central único', () => {

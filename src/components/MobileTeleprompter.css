@@ -1,4 +1,8 @@
 .mobile-tp {
+  --dicta-brand: #8055d9;
+  --dicta-brand-hover: #7350c7;
+  --dicta-brand-active: #6543b5;
+  --dicta-brand-soft: #b7a4ed;
   --tp-bg: #000;
   --tp-fg: #fff;
   --tp-muted: #9aa4b2;
@@ -51,7 +55,7 @@
 .mobile-tp-identity { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .mobile-tp-identity strong { font-size: 13px; letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mobile-tp-identity span { font-size: 10px; color: var(--tp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mobile-tp-brand { flex: 0 0 auto; color: var(--tp-muted); font-size: 9px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .72; }
+.mobile-tp-brand { flex: 0 0 auto; color: var(--dicta-brand-soft); font-size: 11px; font-weight: 750; letter-spacing: -.01em; }
 .mobile-tp-status { display: flex; align-items: center; gap: 6px; }
 .mobile-sync, .mobile-awake { font-size: 9px; padding: 4px 6px; border-radius: 999px; border: 1px solid var(--tp-line); white-space: nowrap; }
 .mobile-sync.connected { color: #86efac; border-color: #166534; }
@@ -127,7 +131,7 @@
 
 .mobile-tp-progress { display: flex; align-items: center; gap: 8px; padding: 6px 12px 4px; font-size: 10px; color: var(--tp-muted); }
 .mobile-tp-progress div { flex: 1; height: 4px; background: #1f2937; border-radius: 999px; overflow: hidden; }
-.mobile-tp-progress i { display: block; height: 100%; background: #60a5fa; transition: width .2s linear; }
+.mobile-tp-progress i { display: block; height: 100%; background: var(--dicta-brand); transition: width .2s linear; }
 
 .mobile-tp-speech { margin: 2px 12px 6px; padding: 7px 9px; border-radius: 10px; background: #0b1220; border: 1px solid var(--tp-line); font-size: 10px; }
 .mobile-tp-speech div { display: flex; gap: 8px; align-items: baseline; }
@@ -164,7 +168,7 @@
   font-weight: 700;
 }
 .mobile-control small { font-size: 8px; font-weight: 500; color: var(--tp-muted); }
-.mobile-control.primary { grid-column: span 2; background: #1d4ed8; border-color: #3b82f6; }
+.mobile-control.primary { grid-column: span 2; background: var(--dicta-brand); border-color: var(--dicta-brand-soft); }
 .mobile-control.active { background: #065f46; border-color: #10b981; }
 .mobile-control:disabled { opacity: .5; }
 .mobile-control:focus-visible, .mobile-icon:focus-visible, .mobile-tp-reading:focus-visible, .mobile-tp-selectors select:focus-visible { outline: 2px solid #facc15; outline-offset: 2px; }

@@ -52,8 +52,8 @@
 }
 
 .script-editor:focus {
-  border-color: #6965f5;
-  outline: 2px solid #818cf866;
+  border-color: var(--dicta-brand);
+  outline: 2px solid var(--dicta-brand-soft);
 }
 
 .script-editor p,
@@ -127,7 +127,7 @@
 }
 
 .editor-page-list button[aria-pressed="true"] {
-  border-color: #6965f5;
+  border-color: var(--dicta-brand);
   background: #1b2042;
 }
 
@@ -157,7 +157,7 @@
 .expanded-reading .retranque {
   margin: 0;
   padding: 0 0 12px;
-  border-bottom: 2px solid #655cf6;
+  border-bottom: 2px solid var(--dicta-brand);
   color: #ffe66d;
   font-size: inherit;
   font-weight: 750;
