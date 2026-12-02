@@ -32,12 +32,16 @@ export type AlignmentEvent = {
   applied?: boolean
   storyIndex?: number
   pageIndex?: number
+  eventId?: number
+  originalText?: string
+  spokenText?: string
 }
 
 type ServerMessage = {
   type?: string
   state?: SharedTeleprompterState | null
   alignment?: AlignmentEvent
+  eventId?: number
   metrics?: unknown
   source?: string
   message?: string
@@ -52,6 +56,7 @@ type Options = {
   onRemoteState: (state: SharedTeleprompterState) => void
   onAlignment?: (event: AlignmentEvent) => void
   onSpeechMetrics?: (metrics: SpeechMetrics) => void
+  onSpeechEventDeleted?: (eventId: number) => void
 }
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ||
@@ -81,12 +86,13 @@ function createClientId() {
   return `client-${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignment, onSpeechMetrics }: Options) {
+export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignment, onSpeechMetrics, onSpeechEventDeleted }: Options) {
   const [status, setStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'offline'>('connecting')
   const socketRef = useRef<WebSocket | null>(null)
   const callbackRef = useRef(onRemoteState)
   const alignmentCallbackRef = useRef(onAlignment)
   const metricsCallbackRef = useRef(onSpeechMetrics)
+  const deletedCallbackRef = useRef(onSpeechEventDeleted)
   const stateRef = useRef(state)
   const lastReceivedSignature = useRef('')
   const lastSentSignature = useRef('')
@@ -102,6 +108,7 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignme
   useEffect(() => { callbackRef.current = onRemoteState }, [onRemoteState])
   useEffect(() => { alignmentCallbackRef.current = onAlignment }, [onAlignment])
   useEffect(() => { metricsCallbackRef.current = onSpeechMetrics }, [onSpeechMetrics])
+  useEffect(() => { deletedCallbackRef.current = onSpeechEventDeleted }, [onSpeechEventDeleted])
   useEffect(() => { stateRef.current = state }, [stateSignature])
 
   useEffect(() => {
@@ -176,6 +183,9 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignme
         }
         if (message.type === 'alignment' && message.alignment) {
           alignmentCallbackRef.current?.(message.alignment)
+        }
+        if (message.type === 'speech_event_deleted' && typeof message.eventId === 'number') {
+          deletedCallbackRef.current?.(message.eventId)
         }
         if (message.type === 'speech_metrics') {
           const rawMetrics = message.metrics && typeof message.metrics === 'object'

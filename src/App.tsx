@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import storyData from './data/stories.json'
-import { useTeleprompterSync, type SharedTeleprompterState } from './realtime/useTeleprompterSync'
+import { useTeleprompterSync, type AlignmentEvent, type SharedTeleprompterState } from './realtime/useTeleprompterSync'
 import type { RealtimeState, Story } from './types/script'
 import { clearScriptMarkings, ScriptEditor, scriptTextFromHtml, ScriptText } from './components/ScriptText'
 import { MobileTeleprompter } from './components/MobileTeleprompter'
@@ -359,6 +359,23 @@ function App() {
     setClassificationSaved(true)
   }
 
+  function annotateImprovisationInScript(event: AlignmentEvent) {
+    if (event.intent !== 'improvisation' || !event.eventId) return
+    setEditorialStories(current => current.map((story, storyIndex) =>
+      storyIndex !== (event.storyIndex ?? selectedStory)
+        ? story
+        : {
+            ...story,
+            pages: story.pages.map((currentPage, pageIndex) => {
+              if (pageIndex !== (event.pageIndex ?? pageIndex)) return currentPage
+              const marker = `<span class="improvisation-annotation" data-kind="improvisation" data-event-id="${event.eventId}" aria-label="Improviso: ${(event.spokenText ?? '').replace(/[<>&"]/g, '')}"></span>`
+              const bodyHtml = currentPage.bodyHtml ?? ''
+              if (bodyHtml.includes(`data-event-id="${event.eventId}"`)) return currentPage
+              return { ...currentPage, bodyHtml: `${bodyHtml}${marker}` }
+            })
+          }))
+  }
+
   const realtime = useTeleprompterSync({
     sessionId,
     state: {
@@ -388,6 +405,7 @@ function App() {
       })
     },
     onAlignment: event => {
+      annotateImprovisationInScript(event)
       setLiveSpeechAssessment({
         message: `${event.message} · confiança ${Math.round(event.confidence * 100)}%`,
         kind: alignmentKind(event.intent)
@@ -402,6 +420,19 @@ function App() {
     onSpeechMetrics: metrics => {
       speechMetricsRef.current = metrics
       setSpeechMetrics(metrics)
+    },
+    onSpeechEventDeleted: eventId => {
+      setEditorialStories(current => current.map(story => ({
+        ...story,
+        pages: story.pages.map(currentPage => ({
+          ...currentPage,
+          bodyHtml: currentPage.bodyHtml?.replace(
+            new RegExp(`<span[^>]*data-event-id="${eventId}"[^>]*></span>`, 'g'),
+            ''
+          ) ?? currentPage.bodyHtml
+        }))
+      })))
+      void refreshSpeechEvents()
     },
   })
 
@@ -430,6 +461,38 @@ function App() {
     } catch (error) {
       setEventsStatus(error instanceof Error ? error.message : 'Não foi possível carregar os eventos de fala.')
     }
+  }
+
+  async function deleteSpeechEvent(eventId: number) {
+    try {
+      const response = await fetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/events/${eventId}`, {
+        method: 'DELETE'
+      })
+      if (!response.ok) throw new Error(`Falha ao excluir anotação (HTTP ${response.status}).`)
+      setSpeechEvents(current => current.filter(event => event.id !== eventId))
+      setEventsStatus('Anotação excluída e sincronizada.')
+    } catch (error) {
+      setEventsStatus(error instanceof Error ? error.message : 'Não foi possível excluir a anotação.')
+    }
+  }
+
+  async function deleteCurrentPageEvents() {
+    const pageId = page?.id
+    if (!pageId) return
+    const ids = speechEvents
+      .filter(event => event.pageId === pageId)
+      .map(event => event.id)
+    for (const eventId of ids) await deleteSpeechEvent(eventId)
+  }
+
+  async function deleteCurrentStoryEvents() {
+    const storyId = story?.id
+    if (!storyId) return
+    if (!window.confirm('Excluir todas as anotações de improviso desta matéria?')) return
+    const ids = speechEvents
+      .filter(event => event.storyId === storyId)
+      .map(event => event.id)
+    for (const eventId of ids) await deleteSpeechEvent(eventId)
   }
 
   async function refreshAsrStatus() {
@@ -1987,6 +2050,7 @@ function App() {
                 <strong>{story?.headline ?? 'Matéria não identificada'}</strong>
                 <p>Evento #{event.id} · confiança {Math.round(event.confidence * 100)}%</p>
                 <small>{event.message}</small>
+                <button className="secondary small" onClick={() => void deleteSpeechEvent(event.id)}>Excluir</button>
               </div>
             })
             : <p className="tiny muted">Nenhum improviso registrado para este filtro.</p>}
@@ -1999,6 +2063,13 @@ function App() {
           </div></details>
         </aside>
         <section className="review-main">
+          <div className="panel import-bottom">
+            <span className="tiny muted">Exclusões em massa</span>
+            <div className="note-actions">
+              <button className="secondary" onClick={() => void deleteCurrentPageEvents()}>Excluir desta página</button>
+              <button className="secondary" onClick={() => void deleteCurrentStoryEvents()}>Excluir desta matéria</button>
+            </div>
+          </div>
           {filteredImprovisations.length > 0
             ? filteredImprovisations.map(event => {
               const story = editorialStories.find(item => item.id === event.storyId)
@@ -2009,6 +2080,7 @@ function App() {
                 <div className="transcript-box"><span>TRECHO TRANSCRITO · IMPROVISO</span><p>“{event.spokenText || event.transcript || event.message}”</p></div>
                 <p className="tiny muted">Confiança do alinhamento: {Math.round(event.confidence * 100)}% · {event.message}</p>
                 <button className={isReviewed ? 'secondary' : 'primary'} onClick={() => toggleReviewedEvent(event.id)}>{isReviewed ? 'Reabrir revisão' : '✓ Marcar como revisado'}</button>
+                <button className="secondary" onClick={() => void deleteSpeechEvent(event.id)}>Excluir anotação</button>
               </article>
             })
             : <div className="panel review-empty" role="status"><strong>Nenhum improviso registrado nesta sessão</strong><p>Os eventos aparecem aqui quando o alinhamento identificar fala fora dos roteiros carregados.</p></div>}

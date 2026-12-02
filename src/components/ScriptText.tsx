@@ -15,7 +15,7 @@ type ScriptEditorProps = {
   onRedo?: () => void
 }
 
-const allowedTags = new Set(['BR', 'DIV', 'EM', 'I', 'MARK', 'P', 'STRONG', 'U', 'B'])
+const allowedTags = new Set(['BR', 'DIV', 'EM', 'I', 'MARK', 'P', 'SPAN', 'STRONG', 'U', 'B'])
 
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, character => ({
@@ -38,6 +38,11 @@ export function sanitizeScriptHtml(value: string) {
     if (node.tagName === 'BR') return '<br>'
     if (node.tagName === 'U' && node.getAttribute('data-kind') === 'covered') {
       return `<u data-kind="covered">${children}</u>`
+    }
+    if (node.tagName === 'SPAN' && node.getAttribute('data-kind') === 'improvisation') {
+      const eventId = node.getAttribute('data-event-id')
+      const safeEventId = /^[0-9]+$/.test(eventId ?? '') ? eventId : ''
+      return `<span class="improvisation-annotation" data-kind="improvisation" data-event-id="${safeEventId}" aria-label="Improviso anotado"></span>`
     }
     return `<${node.tagName.toLowerCase()}>${children}</${node.tagName.toLowerCase()}>`
   }

@@ -14,6 +14,9 @@ Dicta uses React/Vite on Netlify and FastAPI/PostgreSQL on Railway. Live audio i
 - Reordering of complete stories, internal pages and stable page anchors.
 - Persisted speech event data now includes original text and recognized spoken text in metrics.
 - Visual review now displays original and spoken excerpts.
+- Gemini live/segment selection now initializes the Gemini engine for live WebSocket commits.
+- Improvisation markers are annotated in the script as non-text span markers.
+- Speech events support confirmed shared deletion and persistent tombstones.
 
 ## Navigation
 
@@ -29,8 +32,8 @@ The existing PostgreSQL speech-event table remains authoritative. Events expose 
 
 ## Tests
 
-- Backend: 31 passed, 1 skipped.
-- Frontend: 48 passed.
+- Backend: 32 passed, 1 skipped.
+- Frontend: 49 passed.
 - Frontend production build: passed.
 - A known aiosqlite thread warning remains in one test but does not fail the suite.
 

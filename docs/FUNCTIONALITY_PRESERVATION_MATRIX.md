@@ -15,6 +15,8 @@
 | Organizacao | Reordenacao de materias e paginas por arraste e botoes acessiveis | `App.tsx`, `pageOrder.ts` |
 | Improvisos | Texto original, fala reconhecida e status em historico persistente | `main.py`, `database.py`, `App.tsx` |
 | Editor | Limpar marcação selecionada, pagina, materia ou roteiro preservando texto e formatacao legitima | `ScriptText.tsx`, `App.tsx`, testes de sanitizacao |
+| Gemini | Gemini selecionavel no streaming; fallback local preservado | `transcription/transcription_service.py`, `gemini_engine.py` |
+| Improvisos compartilhados | Exclusao persistente, broadcast realtime e tombstone contra reaparecimento | `database.py`, `main.py`, `useTeleprompterSync.ts` |
 | Controle | Override manual e retorno explicito da IA | Comandos `take_control` e `resume_ai` |
 | Banco | PostgreSQL em producao e SQLite em testes | `database.py` |
 | Historico | Eventos, metricas, historico paginado e exportacao | API e testes backend |
