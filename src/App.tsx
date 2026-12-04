@@ -112,7 +112,9 @@ const ASR_INTENT_LABELS: Record<string, string> = {
   story_change: 'Mudança de matéria'
 }
 
-function encodePcm16Base64(input: Float32Array, inputSampleRate: number) {
+// Kept for reference; replaced by AudioWorklet-based encoding in live capture.
+// @ts-expect-error: intentionally unused, kept for reference
+function _encodePcm16Base64(input: Float32Array, inputSampleRate: number) {
   const ratio = inputSampleRate / LIVE_AUDIO_SAMPLE_RATE
   const outputLength = Math.floor(input.length / ratio)
   if (outputLength === 0) return { audio: '', samples: 0 }
@@ -200,7 +202,7 @@ function App() {
   const liveAudioContextRef = useRef<AudioContext | null>(null)
   const liveAudioStreamRef = useRef<MediaStream | null>(null)
   const liveAudioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
-  const liveAudioProcessorRef = useRef<ScriptProcessorNode | null>(null)
+  const liveAudioProcessorRef = useRef<ScriptProcessorNode | AudioWorkletNode | null>(null)
   const liveAudioGainRef = useRef<GainNode | null>(null)
   const liveTranscriptionReadyRef = useRef(false)
   const liveTranscribingRef = useRef(false)
@@ -310,11 +312,22 @@ function App() {
     if (liveReconnectTimerRef.current !== null) window.clearTimeout(liveReconnectTimerRef.current)
     if (liveHeartbeatRef.current !== null) window.clearInterval(liveHeartbeatRef.current)
     if (scrollSyncTimer.current !== null) window.clearTimeout(scrollSyncTimer.current)
-    liveAudioProcessorRef.current?.disconnect()
+    const processor = liveAudioProcessorRef.current
+    if (processor) {
+      if ('port' in processor) {
+        processor.port.onmessage = null
+      }
+      processor.disconnect()
+    }
+    liveAudioProcessorRef.current = null
     liveAudioSourceRef.current?.disconnect()
+    liveAudioSourceRef.current = null
     liveAudioGainRef.current?.disconnect()
+    liveAudioGainRef.current = null
     liveAudioStreamRef.current?.getTracks().forEach(track => track.stop())
+    liveAudioStreamRef.current = null
     const liveAudioContext = liveAudioContextRef.current
+    liveAudioContextRef.current = null
     if (liveAudioContext && liveAudioContext.state !== 'closed') {
       void liveAudioContext.close().catch(error => console.error('Falha ao encerrar o áudio em tempo real.', error))
     }
@@ -1149,120 +1162,139 @@ function App() {
     if (!liveCurrentSegmentIdRef.current) liveCurrentSegmentIdRef.current = createLiveSegmentId()
 
     const source = audioContext.createMediaStreamSource(stream)
-    const processor = audioContext.createScriptProcessor(4096, 1, 1)
     const silentGain = audioContext.createGain()
     silentGain.gain.value = 0
     liveVadSpeakingRef.current = false
     liveVadSilenceSinceRef.current = performance.now()
     liveLastVadSentStateRef.current = null
 
-    processor.onaudioprocess = event => {
-      const input = event.inputBuffer.getChannelData(0)
-      const output = event.outputBuffer.getChannelData(0)
-      output.fill(0)
+    const initAudioWorklet = async () => {
+      try {
+        await audioContext.audioWorklet.addModule('/audio-processor.js')
+        const processor = new AudioWorkletNode(audioContext, 'audio-processor')
+        
+        processor.port.onmessage = (event) => {
+          if (!liveTranscribingRef.current || !liveTranscriptionReadyRef.current) return
+          const pcm16Buffer = event.data
+          if (!pcm16Buffer || pcm16Buffer.byteLength === 0) return
+          
+          const audio = btoa(String.fromCharCode(...new Uint8Array(pcm16Buffer)))
+          const samples = pcm16Buffer.byteLength / 2
+          
+          // Calculate input level for VAD and UI
+          const int16Array = new Int16Array(pcm16Buffer)
+          let sumSquares = 0
+          for (let i = 0; i < int16Array.length; i++) {
+            const sample = int16Array[i] / 32768.0
+            sumSquares += sample * sample
+          }
+          const inputLevel = Math.sqrt(sumSquares / int16Array.length)
+          const hasVoice = inputLevel >= 0.012
+          const now = performance.now()
+          
+          if (now - liveAudioLevelUpdateAtRef.current >= 200) {
+            liveAudioLevelUpdateAtRef.current = now
+            setLiveInputLevel(Math.min(100, Math.round(inputLevel * 500)))
+          }
 
-      if (!liveTranscribingRef.current || !liveTranscriptionReadyRef.current) return
-      const encoded = encodePcm16Base64(input, audioContext.sampleRate)
-      if (!encoded.audio) return
-
-      let sumSquares = 0
-      for (let index = 0; index < input.length; index++) sumSquares += input[index] * input[index]
-      const inputLevel = Math.sqrt(sumSquares / input.length)
-      const hasVoice = inputLevel >= 0.012
-      const now = performance.now()
-      if (now - liveAudioLevelUpdateAtRef.current >= 200) {
-        liveAudioLevelUpdateAtRef.current = now
-        setLiveInputLevel(Math.min(100, Math.round(inputLevel * 500)))
-      }
-
-      if (hasVoice) {
-        liveVadSpeakingRef.current = true
-        liveVadSilenceSinceRef.current = now
-        emitLiveVadState(socket, true, 0)
-        setLiveFollowState('OUVINDO')
-        if (!liveTurnHasSpeechRef.current) {
-          for (const chunk of livePreRollChunksRef.current) {
+          if (hasVoice) {
+            liveVadSpeakingRef.current = true
+            liveVadSilenceSinceRef.current = now
+            emitLiveVadState(socket, true, 0)
+            setLiveFollowState('OUVINDO')
+            if (!liveTurnHasSpeechRef.current) {
+              for (const chunk of livePreRollChunksRef.current) {
+                sendOrQueueLiveMessage(socket, {
+                  type: 'append',
+                  audio: chunk.audio,
+                  segmentId: liveCurrentSegmentIdRef.current,
+                })
+                liveSamplesInTurnRef.current += chunk.samples
+              }
+              livePreRollChunksRef.current = []
+              livePreRollSamplesRef.current = 0
+            }
+            liveTurnHasSpeechRef.current = true
+            liveSilenceSamplesRef.current = 0
             sendOrQueueLiveMessage(socket, {
               type: 'append',
-              audio: chunk.audio,
+              audio,
               segmentId: liveCurrentSegmentIdRef.current,
             })
-            liveSamplesInTurnRef.current += chunk.samples
+            liveSamplesInTurnRef.current += samples
+          } else if (liveTurnHasSpeechRef.current) {
+            sendOrQueueLiveMessage(socket, {
+              type: 'append',
+              audio,
+              segmentId: liveCurrentSegmentIdRef.current,
+            })
+            liveSamplesInTurnRef.current += samples
+            liveSilenceSamplesRef.current += samples
+            const silenceMs = now - liveVadSilenceSinceRef.current
+            if (silenceMs >= LIVE_AUDIO_PAUSE_STOP_MS && liveVadSpeakingRef.current) {
+              liveVadSpeakingRef.current = false
+              emitLiveVadState(socket, false, Math.round(silenceMs))
+            }
+          } else {
+            const silenceMs = now - liveVadSilenceSinceRef.current
+            if (silenceMs >= LIVE_AUDIO_PAUSE_STOP_MS && (liveVadSpeakingRef.current || speechMetricsRef.current?.active)) {
+              liveVadSpeakingRef.current = false
+              emitLiveVadState(socket, false, Math.round(silenceMs))
+            }
+            livePreRollChunksRef.current.push({ audio, samples })
+            livePreRollSamplesRef.current += samples
+            while (livePreRollSamplesRef.current > LIVE_AUDIO_SAMPLE_RATE * 0.3) {
+              const removed = livePreRollChunksRef.current.shift()
+              if (!removed) break
+              livePreRollSamplesRef.current -= removed.samples
+            }
           }
-          livePreRollChunksRef.current = []
-          livePreRollSamplesRef.current = 0
-        }
-        liveTurnHasSpeechRef.current = true
-        liveSilenceSamplesRef.current = 0
-        sendOrQueueLiveMessage(socket, {
-          type: 'append',
-          audio: encoded.audio,
-          segmentId: liveCurrentSegmentIdRef.current,
-        })
-        liveSamplesInTurnRef.current += encoded.samples
-      } else if (liveTurnHasSpeechRef.current) {
-        sendOrQueueLiveMessage(socket, {
-          type: 'append',
-          audio: encoded.audio,
-          segmentId: liveCurrentSegmentIdRef.current,
-        })
-        liveSamplesInTurnRef.current += encoded.samples
-        liveSilenceSamplesRef.current += encoded.samples
-        const silenceMs = now - liveVadSilenceSinceRef.current
-        if (silenceMs >= LIVE_AUDIO_PAUSE_STOP_MS && liveVadSpeakingRef.current) {
-          liveVadSpeakingRef.current = false
-          emitLiveVadState(socket, false, Math.round(silenceMs))
-        }
-      } else {
-        const silenceMs = now - liveVadSilenceSinceRef.current
-        if (silenceMs >= LIVE_AUDIO_PAUSE_STOP_MS && (liveVadSpeakingRef.current || speechMetricsRef.current?.active)) {
-          liveVadSpeakingRef.current = false
-          emitLiveVadState(socket, false, Math.round(silenceMs))
-        }
-        livePreRollChunksRef.current.push(encoded)
-        livePreRollSamplesRef.current += encoded.samples
-        while (livePreRollSamplesRef.current > LIVE_AUDIO_SAMPLE_RATE * 0.3) {
-          const removed = livePreRollChunksRef.current.shift()
-          if (!removed) break
-          livePreRollSamplesRef.current -= removed.samples
-        }
-      }
 
-      const reachedSpeechPause = liveTurnHasSpeechRef.current &&
-        liveSilenceSamplesRef.current >= LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_SILENCE_COMMIT_SECONDS
-      const reachedProgressInterval = liveSamplesInTurnRef.current >=
-        LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_MAX_SEGMENT_SECONDS
-      if (reachedSpeechPause || reachedProgressInterval) {
-        sendOrQueueLiveMessage(socket, {
-          type: 'commit',
-          segmentId: liveCurrentSegmentIdRef.current,
-        })
-        liveCurrentSegmentIdRef.current = createLiveSegmentId()
-        liveSamplesInTurnRef.current = 0
-        liveSilenceSamplesRef.current = 0
-        liveTurnHasSpeechRef.current = false
-        livePreRollChunksRef.current = []
-        livePreRollSamplesRef.current = 0
+          const reachedSpeechPause = liveTurnHasSpeechRef.current &&
+            liveSilenceSamplesRef.current >= LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_SILENCE_COMMIT_SECONDS
+          const reachedProgressInterval = liveSamplesInTurnRef.current >=
+            LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_MAX_SEGMENT_SECONDS
+          if (reachedSpeechPause || reachedProgressInterval) {
+            sendOrQueueLiveMessage(socket, {
+              type: 'commit',
+              segmentId: liveCurrentSegmentIdRef.current,
+            })
+            liveCurrentSegmentIdRef.current = createLiveSegmentId()
+            liveSamplesInTurnRef.current = 0
+            liveSilenceSamplesRef.current = 0
+            liveTurnHasSpeechRef.current = false
+            livePreRollChunksRef.current = []
+            livePreRollSamplesRef.current = 0
+          }
+        }
+
+        source.connect(processor)
+        processor.connect(silentGain)
+        silentGain.connect(audioContext.destination)
+        liveAudioSourceRef.current = source
+        liveAudioProcessorRef.current = processor
+        liveAudioGainRef.current = silentGain
+        liveTranscriptionReadyRef.current = true
+        liveReconnectAttemptsRef.current = 0
+        setLiveFollowState('AGUARDANDO_FALA')
+        setLiveTranscriptionStatus(`Microfone ativo. Captura contínua com commits rápidos de até ${LIVE_AUDIO_MAX_SEGMENT_SECONDS}s.`)
+      } catch (error) {
+        console.error('Falha ao inicializar AudioWorklet:', error)
+        setLiveTranscriptionStatus('Não foi possível iniciar o processamento de áudio. Tente um navegador mais recente.')
+        stopLiveTranscription()
       }
     }
 
-    source.connect(processor)
-    processor.connect(silentGain)
-    silentGain.connect(audioContext.destination)
-    liveAudioSourceRef.current = source
-    liveAudioProcessorRef.current = processor
-    liveAudioGainRef.current = silentGain
-    liveTranscriptionReadyRef.current = true
-    liveReconnectAttemptsRef.current = 0
-    setLiveFollowState('AGUARDANDO_FALA')
-    setLiveTranscriptionStatus(`Microfone ativo. Captura contínua com commits rápidos de até ${LIVE_AUDIO_MAX_SEGMENT_SECONDS}s.`)
+    void initAudioWorklet()
   }
 
   function releaseLiveAudio(keepMediaStream = false) {
     liveTranscriptionReadyRef.current = false
     const processor = liveAudioProcessorRef.current
     if (processor) {
-      processor.onaudioprocess = null
+      if ('port' in processor) {
+        processor.port.onmessage = null
+      }
       processor.disconnect()
       liveAudioProcessorRef.current = null
     }
