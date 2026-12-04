@@ -294,6 +294,46 @@ describe('App com eventos reais do backend', () => {
     ).toEqual(['A', 'prefeitura'])
   })
 
+  it('marca uma palavra de título confiável após trocar automaticamente de página', () => {
+    window.history.replaceState(null, '', '/?view=presenter')
+    render(<App />)
+    const socket = FakeWebSocket.instances[0]
+    act(() => { socket.onopen?.() })
+    act(() => { socket.emit({ type: 'welcome', state: sharedState() }) })
+    const targetPage = stories[0].pages[1]
+
+    act(() => {
+      socket.emit({
+        type: 'alignment',
+        alignment: {
+          intent: 'page_change',
+          confidence: 0.99,
+          confidenceLevel: 'high',
+          message: `Título reconhecido: ${targetPage.title}.`,
+          applied: true,
+          storyIndex: 0,
+          pageIndex: 1,
+          storyId: stories[0].id,
+          pageId: targetPage.id,
+          cursorWord: 1,
+          totalWords: 30,
+          matchedWords: 1,
+          pageTitleMatch: true
+        }
+      })
+      socket.emit({
+        type: 'state',
+        source: 'speech',
+        state: sharedState({ pageIndex: 1, revision: 2 })
+      })
+    })
+
+    expect(screen.getByLabelText('Texto do teleprompter').textContent).toContain(targetPage.title)
+    expect(
+      Array.from(document.querySelectorAll('mark[data-kind="spoken-progress"]'), marker => marker.textContent)
+    ).toEqual([stories[0].headline.split(' ')[0]])
+  })
+
   it('reordena páginas preservando a página ancorada e publica sync com a baseRevision atual', async () => {
     window.history.replaceState(null, '', '/?desktop=1')
     render(<App />)

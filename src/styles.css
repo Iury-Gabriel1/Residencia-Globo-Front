@@ -140,6 +140,7 @@
 .manual-active{border-color:var(--dicta-brand)!important;color:#c6c2ff!important;background:#201f48!important}
 .presenter-editorial-alert{display:flex;flex-direction:column;gap:5px;width:min(1100px,100%);margin:12px auto 0;padding:12px 16px;border:1px solid #806522;background:#332a13;color:#ffe39a;border-radius:7px;font-size:12px;line-height:1.5}
 .presenter-editorial-alert.critical{background:#3a1b26;border-color:#a23c55;color:#ffd5dd}
+.presenter-editorial-alert.none{background:#111827;border-color:#2b344b;color:#c7c3ff}
 .presenter-editorial-alert strong{font-size:11px;letter-spacing:.04em}
 .editorial-category{background:#242247;color:#c7c3ff;border:1px solid #45417c}
 .next-story-preview p{margin:0;color:#8290ad;font-size:10px;line-height:1.5}

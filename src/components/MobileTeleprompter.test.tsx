@@ -31,7 +31,12 @@ function renderPresenter(overrides: Partial<Parameters<typeof MobileTeleprompter
     onMoveReadingPoint: vi.fn(),
     onFontSize: vi.fn(),
     onSpeed: vi.fn(),
-    onScrollPosition: vi.fn()
+    onScrollPosition: vi.fn(),
+    onStartLiveTranscription: vi.fn(),
+    onPauseLiveTranscription: vi.fn(),
+    onResumeLiveTranscription: vi.fn(),
+    onStopLiveTranscription: vi.fn(),
+    onResumeAiFollow: vi.fn()
   }
   const view = render(<MobileTeleprompter
     revision={1}
@@ -47,6 +52,9 @@ function renderPresenter(overrides: Partial<Parameters<typeof MobileTeleprompter
     paused={true}
     operatorOverride={false}
     speechMetrics={null}
+    speechAssessment={{ message: 'Correspondência confiável com o roteiro.', kind: 'match' }}
+    liveTranscript="A prefeitura anunciou novidades."
+    liveFollowLabel="Acompanhamento ativo · ouvindo"
     {...callbacks}
     {...overrides}
   />)
@@ -60,7 +68,7 @@ afterEach(() => {
 })
 
 describe('teleprompter mobile do apresentador', () => {
-  it('abre com tela limpa: retranca, texto formatado, nota coberta e progresso', () => {
+  it('mostra classificação editorial, fala reconhecida e texto formatado', () => {
     renderPresenter()
 
     expect(screen.getByTestId('mobile-teleprompter')).toBeTruthy()
@@ -71,24 +79,46 @@ describe('teleprompter mobile do apresentador', () => {
     expect(screen.getByText('nota coberta')).toBeTruthy()
     expect(document.querySelector('u[data-kind="covered"]')).not.toBeNull()
     expect(document.querySelector('mark')).not.toBeNull()
+    expect(screen.getByLabelText('Classificação editorial').textContent).toContain('Economia')
+    expect(screen.getByLabelText('Classificação editorial').textContent).toContain('Tom: Objetivo')
+    expect(screen.getByLabelText('Classificação editorial').textContent).toContain('Atenção editorial')
+    expect(screen.getByText('Manter ritmo estável.')).toBeTruthy()
+    expect(screen.getByLabelText('Acompanhamento de fala').textContent).toContain('A prefeitura anunciou novidades.')
+    expect(screen.getByText('Correspondência confiável com o roteiro.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Iniciar acompanhamento' })).toBeTruthy()
 
-    // Nada de seletores, diagnóstico de fala, badges técnicos ou atalhos
-    // permanentes para o painel do operador.
     expect(screen.queryByLabelText('Seleção do roteiro')).toBeNull()
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.queryByText(/sessão/i)).toBeNull()
     expect(screen.queryByText('Sincronizado')).toBeNull()
-    expect(screen.queryByText(/Aguardando fala/)).toBeNull()
-    expect(screen.queryByText(/microfone/i)).toBeNull()
-    expect(screen.queryByText(/confiança/i)).toBeNull()
-    expect(screen.queryByText('Manter ritmo estável.')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Abrir painel do operador' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Assumir controle manual' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Ativar acompanhamento por voz' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Página anterior' })).toBeNull()
     expect(screen.queryByRole('navigation', { name: 'Navegação principal' })).toBeNull()
   })
 
+  it('expõe retomada da IA sob controle manual e encaminha controles do microfone', () => {
+    const handlers = renderPresenter({
+      operatorOverride: true,
+      livePaused: true,
+      resumeAiStatus: 'Retomada confirmada.'
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retomar acompanhamento da IA' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retomar microfone' }))
+
+    expect(handlers.onResumeAiFollow).toHaveBeenCalledTimes(1)
+    expect(handlers.onResumeLiveTranscription).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status').textContent).toBe('Retomada confirmada.')
+  })
+
+  it('mostra a próxima página e matéria no fluxo de leitura', () => {
+    const nextPage = { ...page, id: 'p2', title: 'Expansão', label: 'Bloco B' }
+    const nextStory = { ...story, id: 's2', headline: 'Mobilidade Urbana' }
+    renderPresenter({ nextPage, nextStory })
+
+    expect(screen.getByLabelText('Próxima página preparada').textContent).toContain('Expansão')
+    expect(screen.getByLabelText('Próxima matéria').textContent).toContain('Mobilidade Urbana')
+  })
   it('destaca a fala até a palavra alinhada no texto do teleprompter', () => {
     renderPresenter({ spokenCursorWord: 5 })
 

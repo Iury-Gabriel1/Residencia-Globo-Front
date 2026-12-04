@@ -70,6 +70,8 @@ type SpeechEvent = {
 type SpokenProgress = {
   storyIndex: number
   pageIndex: number
+  storyId: string
+  pageId: string
   cursorWord: number
   revision: number
 }
@@ -431,6 +433,10 @@ function App() {
     onAlignment: event => {
       const cursorWord = event.cursorWord
       const totalWords = event.totalWords
+      const storyIndex = event.storyIndex ?? latestStateRef.current.selectedStory
+      const pageIndex = event.pageIndex ?? latestStateRef.current.pageIndex
+      const alignedStory = editorialStories[storyIndex]
+      const alignedPage = alignedStory?.pages[pageIndex]
       annotateImprovisationInScript(event)
       const isRecovering = event.confidenceLevel === 'ambiguous' || event.confidenceLevel === 'out_of_script'
       const label = isRecovering
@@ -445,15 +451,20 @@ function App() {
         typeof totalWords === 'number' &&
         totalWords > 0 &&
         typeof event.matchedWords === 'number' &&
-        event.matchedWords >= 2 &&
+        (event.matchedWords >= 2 ||
+          (event.pageTitleMatch === true && event.matchedWords >= 1 && event.confidence >= 0.9)) &&
         event.confidence >= 0.55 &&
         event.confidenceLevel !== 'ambiguous' &&
         event.confidenceLevel !== 'out_of_script' &&
-        event.intent !== 'waiting'
+        event.intent !== 'waiting' &&
+        alignedStory &&
+        alignedPage
       ) {
         setSpokenProgress(current => ({
-          storyIndex: event.storyIndex ?? latestStateRef.current.selectedStory,
-          pageIndex: event.pageIndex ?? latestStateRef.current.pageIndex,
+          storyIndex,
+          pageIndex,
+          storyId: event.storyId ?? alignedStory.id,
+          pageId: event.pageId ?? alignedPage.id,
           cursorWord,
           revision: (current?.revision ?? 0) + 1
         }))
@@ -635,7 +646,7 @@ function App() {
   const page = story.pages[Math.min(pageIndex, story.pages.length - 1)]
   const nextPageInStory = story.pages[pageIndex + 1] ?? null
   const spokenCursorWord =
-    spokenProgress?.storyIndex === selectedStory && spokenProgress.pageIndex === pageIndex
+    spokenProgress?.storyId === story.id && spokenProgress.pageId === page.id
       ? spokenProgress.cursorWord
       : 0
   const presenterTitleWords = countScriptWords(`${story.headline} ${page.title}`)
@@ -648,7 +659,7 @@ function App() {
 
   useEffect(() => {
     if (
-      tab !== 'Apresentador' ||
+      (tab !== 'Apresentador' && tab !== 'Leitura ampliada') ||
       paused ||
       operatorOverride ||
       spokenCursorWord === 0
@@ -662,7 +673,7 @@ function App() {
   }, [spokenProgress, spokenCursorWord, tab, paused, operatorOverride])
 
   useEffect(() => {
-    if (tab !== 'Apresentador' || paused || operatorOverride) return
+    if ((tab !== 'Apresentador' && tab !== 'Leitura ampliada') || paused || operatorOverride) return
     const timer = window.setInterval(() => {
       const element = presenterTextRef.current
       const metrics = speechMetricsRef.current
@@ -702,7 +713,7 @@ function App() {
 
   useEffect(() => {
     targetScrollPosRef.current = scrollPosition
-    if (tab !== 'Apresentador') return
+    if (tab !== 'Apresentador' && tab !== 'Leitura ampliada') return
     const element = presenterTextRef.current
     if (!element) return
     const pageKey = `${story.id}:${page.id}`
@@ -722,7 +733,7 @@ function App() {
   // Depois de uma edição editorial, o bloco/palavra sob a linha de leitura
   // vale mais do que a fração antiga de scroll. A restauração usa o eixo atual.
   useEffect(() => {
-    if (tab !== 'Apresentador') return
+    if (tab !== 'Apresentador' && tab !== 'Leitura ampliada') return
     const element = presenterTextRef.current
     if (!element) return
     const anchor = presenterAnchorRef.current
@@ -1870,6 +1881,8 @@ function App() {
     story={story}
     page={page}
     pageIndex={pageIndex}
+    nextPage={nextPageInStory}
+    nextStory={nextStory}
     globalPage={globalPage}
     totalPages={totalPages}
     progressPercent={progressPercent}
@@ -1881,6 +1894,20 @@ function App() {
     paused={paused}
     operatorOverride={operatorOverride}
     speechMetrics={speechMetrics}
+    speechAssessment={liveSpeechAssessment}
+    liveTranscript={liveTranscript}
+    liveFollowLabel={liveFollowStateLabel(liveFollowState)}
+    liveTranscribing={liveTranscribing}
+    livePaused={liveFollowState === 'PAUSADO'}
+    liveFinalizing={liveFinalizing}
+    liveInputLevel={liveInputLevel}
+    liveTranscriptionStatus={liveTranscriptionStatus}
+    resumeAiStatus={resumeAiStatus}
+    onStartLiveTranscription={() => void startLiveTranscription()}
+    onPauseLiveTranscription={() => void pauseLiveTranscription()}
+    onResumeLiveTranscription={resumeLiveTranscription}
+    onStopLiveTranscription={() => void stopLiveTranscription()}
+    onResumeAiFollow={() => void resumeAiFollow()}
     onToggleReading={toggleReading}
     onPreviousPage={previousPage}
     onNextPage={nextPage}
@@ -2181,7 +2208,7 @@ function App() {
 
     {tab === 'Leitura ampliada' && <main className="page-wrap expanded-wrap">
       <div className="page-title"><div><p className="eyebrow">MODO DO APRESENTADOR</p><h1>Leitura ampliada</h1><p>Modo de manipulador · Controles essenciais sempre visíveis.</p></div><span className={`pill ${realtime.status === 'connected' ? 'green' : 'yellow'}`}>● {realtime.status === 'connected' ? 'Sincronizado' : 'Leitura local'}</span></div>
-      <div className="expanded-grid"><section className="panel expanded-script"><div className="prompter-head"><div><span className="pill green">● No ar · {story.code}</span><span className="pill editorial-category">{story.category} · Tom {story.tone}</span><strong>{story.headline}</strong></div><span className="page-count">Página {pageIndex + 1} de {story.pages.length}</span></div><div className="expanded-reading"><span className="script-label">PONTO DE LEITURA · FONTE {fontSize} PX</span>{story.alertLevel && story.alertLevel !== 'none' && <div className={`editorial-alert compact ${story.alertLevel}`}><strong>{story.alertLevel === 'critical' ? 'ALERTA EDITORIAL IMPORTANTE' : 'ATENÇÃO EDITORIAL'}</strong><p>{story.guidance}</p></div>}<div className="retranque" style={{fontSize:`${fontSize}px`}}>{page.title}</div><div style={{fontSize:`${fontSize}px`}}><ScriptText className="script-content" html={page.bodyHtml} text={page.text} /></div>{page.secondary && <div style={{fontSize:`${fontSize}px`}}><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} /></div>}</div><div className="expanded-bottom"><span>À SEGUIR</span>{nextStory ? <><strong>{nextStory.headline}</strong><span>{nextStory.category} · {nextStory.tone}</span></> : <strong>Fim do espelho</strong>}<span>{globalPage}/{totalPages}</span></div></section><aside className="panel expanded-monitor"><div className="notice">Acompanhamento pela fala<p>Use o modo Teleprompter para acompanhar o ponto de leitura enquanto a fala coincide com o roteiro; não muda de página automaticamente.</p></div><button className="secondary full expanded-exit" onClick={() => setTab('Apresentador')}>Voltar à leitura</button></aside></div>
+      <div className="expanded-grid"><section className="panel expanded-script"><div className="prompter-head"><div><span className="pill green">● No ar · {story.code}</span><span className="pill editorial-category">{story.category} · Tom {story.tone}</span><strong>{story.headline}</strong></div><span className="page-count">Página {pageIndex + 1} de {story.pages.length}</span></div><div className="expanded-reading" ref={presenterTextRef} onScroll={handlePresenterScroll} aria-label="Texto do teleprompter ampliado" tabIndex={0}><span className="script-label">PONTO DE LEITURA · FONTE {fontSize} PX</span><div className={`editorial-alert compact ${story.alertLevel || 'none'}`}><strong>{story.alertLevel === 'critical' ? 'ALERTA EDITORIAL IMPORTANTE' : story.alertLevel === 'attention' ? 'ATENÇÃO EDITORIAL' : `${story.category} · TOM ${story.tone}`}</strong><p>{story.guidance}</p></div><div className="retranque" style={{fontSize:`${fontSize}px`}}><ScriptText text={`${story.headline} · ${page.title}`} spokenWords={Math.min(spokenCursorWord, presenterTitleWords)} /></div><div style={{fontSize:`${fontSize}px`}}><ScriptText className="script-content" html={page.bodyHtml} text={page.text} spokenWords={Math.max(0, Math.min(presenterBodyWords, spokenCursorWord - presenterTitleWords))} /></div>{page.secondary && <div style={{fontSize:`${fontSize}px`}}><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} spokenWords={Math.max(0, Math.min(presenterSecondaryWords, spokenCursorWord - presenterTitleWords - presenterBodyWords))} /></div>}{nextPageInStory && <div className="presenter-next-page-prep"><span>PRÓXIMA PÁGINA · {nextPageInStory.label}</span><strong>{nextPageInStory.title}</strong></div>}</div><div className="expanded-bottom"><span>À SEGUIR</span>{nextStory ? <><strong>{nextStory.headline}</strong><span>{nextStory.category} · {nextStory.tone}</span></> : <strong>Fim do espelho</strong>}<span>{globalPage}/{totalPages}</span></div></section><aside className="panel expanded-monitor"><div className="notice"><strong>Acompanhamento pela fala</strong><p>A fala reconhecida é comparada ao roteiro. Ao identificar com confiança o título de outra página ou matéria, a leitura muda automaticamente.</p><p>{liveTranscript || 'A transcrição aparecerá aqui quando o microfone estiver ativo.'}</p><small>{liveSpeechAssessment.message}</small></div>{operatorOverride && <button className="primary full expanded-exit" onClick={() => void resumeAiFollow()}>Retomar acompanhamento da IA</button>}<button className="secondary full expanded-exit" onClick={() => setTab('Apresentador')}>Abrir controles do apresentador</button></aside></div>
     </main>}
 
     {tab === 'Apresentador' && <main className="presenter-mode" style={{ backgroundColor: preferences.highContrast ? '#000000' : preferences.backgroundColor, color: preferences.highContrast ? '#ffffff' : preferences.textColor, fontFamily: preferences.fontFamily }}>
@@ -2222,7 +2249,10 @@ function App() {
             <span>Página {pageIndex + 1} de {story.pages.length}</span>
           </span>
         </div>
-        {story.alertLevel && story.alertLevel !== 'none' && <div className={`presenter-editorial-alert ${story.alertLevel}`} role="status"><strong>{story.category}: {story.tone}</strong><span>{story.guidance}</span></div>}
+        <div className={`presenter-editorial-alert ${story.alertLevel || 'none'}`} role="status">
+          <strong>{story.category}: {story.tone}{story.alertLevel === 'critical' ? ' · ALERTA IMPORTANTE' : story.alertLevel === 'attention' ? ' · ATENÇÃO EDITORIAL' : ''}</strong>
+          <span>{story.guidance || 'Sem orientação editorial adicional.'}</span>
+        </div>
         <section className={`presenter-speech-caption ${liveSpeechAssessment.kind}`} aria-label="Fala reconhecida ao vivo" aria-live="polite">
           <div className="presenter-speech-caption-heading"><strong>FALA RECONHECIDA</strong><span>{liveFollowStateLabel(liveFollowState)}</span></div>
           <p>{liveTranscript || 'O que você falar aparecerá aqui quando iniciar o microfone.'}</p>
@@ -2257,6 +2287,7 @@ function App() {
       <section className="presenter-controls" aria-label="Controles do teleprompter">
         <div className="presenter-live-follow">
           <div><strong>Acompanhamento pela fala</strong><p className="tiny muted">A fala é comparada aos roteiros carregados; outro roteiro pode ser selecionado automaticamente quando identificado.</p></div>
+          {operatorOverride && <button className="primary" onClick={() => void resumeAiFollow()}>Retomar acompanhamento da IA</button>}
           {liveFollowState === 'PAUSADO'
             ? <button className="secondary" onClick={resumeLiveTranscription}>Retomar acompanhamento</button>
             : liveTranscribing

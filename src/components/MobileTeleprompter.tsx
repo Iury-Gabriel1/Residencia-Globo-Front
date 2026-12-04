@@ -30,6 +30,8 @@ type Props = {
   story: Story
   page: Page
   pageIndex: number
+  nextPage?: Page | null
+  nextStory?: Story | null
   globalPage: number
   totalPages: number
   progressPercent: number
@@ -41,6 +43,15 @@ type Props = {
   paused: boolean
   operatorOverride: boolean
   speechMetrics?: SpeechMetrics | null
+  speechAssessment?: { message: string; kind: string }
+  liveTranscript?: string
+  liveFollowLabel?: string
+  liveTranscribing?: boolean
+  livePaused?: boolean
+  liveFinalizing?: boolean
+  liveInputLevel?: number
+  liveTranscriptionStatus?: string
+  resumeAiStatus?: string
   onToggleReading: () => void
   onPreviousPage: () => void
   onNextPage: () => void
@@ -48,6 +59,11 @@ type Props = {
   onFontSize: (delta: number) => void
   onSpeed: (delta: number) => void
   onScrollPosition: (position: number) => void
+  onStartLiveTranscription?: () => void
+  onPauseLiveTranscription?: () => void
+  onResumeLiveTranscription?: () => void
+  onStopLiveTranscription?: () => void
+  onResumeAiFollow?: () => void
 }
 
 type WakeLockSentinelLike = {
@@ -117,6 +133,8 @@ export function MobileTeleprompter({
   story,
   page,
   pageIndex,
+  nextPage = null,
+  nextStory = null,
   globalPage,
   totalPages,
   progressPercent,
@@ -128,13 +146,27 @@ export function MobileTeleprompter({
   paused,
   operatorOverride,
   speechMetrics,
+  speechAssessment,
+  liveTranscript = '',
+  liveFollowLabel = 'Microfone desligado',
+  liveTranscribing = false,
+  livePaused = false,
+  liveFinalizing = false,
+  liveInputLevel = 0,
+  liveTranscriptionStatus = '',
+  resumeAiStatus = '',
   onToggleReading,
   onPreviousPage,
   onNextPage,
   onMoveReadingPoint,
   onFontSize,
   onSpeed,
-  onScrollPosition
+  onScrollPosition,
+  onStartLiveTranscription,
+  onPauseLiveTranscription,
+  onResumeLiveTranscription,
+  onStopLiveTranscription,
+  onResumeAiFollow
 }: Props) {
   const readingRef = useRef<HTMLDivElement>(null)
   const anchorRef = useRef<ReadingAnchor | null>(null)
@@ -147,8 +179,7 @@ export function MobileTeleprompter({
   const smoothedPpmRef = useRef<number | null>(null)
   const prevPageKeyRef = useRef(`${story.id}:${page.id}`)
   const [preferences, setPreferences] = useState<MobilePreferences>(loadPreferences)
-  // A tela do apresentador nasce limpa: os controles só aparecem por toque e
-  // desaparecem sozinhos, sem barras permanentes nem metadados técnicos.
+  // Os controles de leitura aparecem por toque e desaparecem sozinhos.
   const [controlsVisible, setControlsVisible] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
@@ -391,12 +422,65 @@ export function MobileTeleprompter({
       <header className="mobile-tp-header">
         <div className="mobile-tp-identity">
           <strong>{story.headline}</strong>
-          <span>{page.label} · página {pageIndex + 1}/{story.pages.length}</span>
+          <span>{story.category} · Tom {story.tone} · {page.label} · página {pageIndex + 1}/{story.pages.length}</span>
         </div>
         <span className="mobile-tp-brand" aria-label="Dicta">Dicta</span>
       </header>
 
       {updateNotice && <div className="mobile-update" role="status">Roteiro atualizado pelo operador</div>}
+
+      <section
+        className={`mobile-tp-editorial ${story.alertLevel ?? 'none'}`}
+        aria-label="Classificação editorial"
+      >
+        <div>
+          <strong>{story.category}</strong>
+          <span>Tom: {story.tone}</span>
+          {story.alertLevel === 'critical' && <b>Alerta editorial importante</b>}
+          {story.alertLevel === 'attention' && <b>Atenção editorial</b>}
+        </div>
+        {story.guidance && <p>{story.guidance}</p>}
+      </section>
+
+      <section
+        className={`mobile-tp-speech ${speechAssessment?.kind ?? 'waiting'}`}
+        aria-label="Acompanhamento de fala"
+        aria-live="polite"
+      >
+        <div className="mobile-tp-speech-heading">
+          <strong>Fala reconhecida</strong>
+          <span>{liveFollowLabel}</span>
+        </div>
+        <p>{liveTranscript || 'A transcrição aparecerá aqui quando o microfone estiver ativo.'}</p>
+        <small>{speechAssessment?.message ?? 'A fala será comparada ao roteiro.'}</small>
+        {liveTranscriptionStatus && <small role="status">{liveTranscriptionStatus}</small>}
+        <div className="mobile-tp-meter" role="meter" aria-label="Nível de entrada do microfone" aria-valuemin={0} aria-valuemax={100} aria-valuenow={liveInputLevel}>
+          <span><i style={{ width: `${clamp(liveInputLevel, 0, 100)}%` }} /></span>
+          <small>{liveTranscribing ? 'Microfone ativo' : 'Microfone inativo'}</small>
+        </div>
+        <div className="mobile-tp-live-actions">
+          {operatorOverride && onResumeAiFollow && (
+            <>
+              <button type="button" className="mobile-live-resume-ai" onClick={onResumeAiFollow}>
+                Retomar acompanhamento da IA
+              </button>
+              {resumeAiStatus && <small role="status">{resumeAiStatus}</small>}
+            </>
+          )}
+          {livePaused
+            ? onResumeLiveTranscription && <button type="button" onClick={onResumeLiveTranscription}>Retomar microfone</button>
+            : liveTranscribing
+              ? <>
+                  {onPauseLiveTranscription && <button type="button" onClick={onPauseLiveTranscription}>Pausar microfone</button>}
+                  {onStopLiveTranscription && <button type="button" onClick={onStopLiveTranscription}>Encerrar microfone</button>}
+                </>
+              : onStartLiveTranscription && (
+                  <button type="button" disabled={liveFinalizing} onClick={onStartLiveTranscription}>
+                    {liveFinalizing ? 'Finalizando transcrição…' : 'Iniciar acompanhamento'}
+                  </button>
+                )}
+        </div>
+      </section>
 
       <div
         className="mobile-tp-reading"
@@ -413,6 +497,8 @@ export function MobileTeleprompter({
           <div data-read-block="body"><ScriptText className="script-content" html={page.bodyHtml} text={page.text} spokenWords={spokenBodyWords} /></div>
           {page.secondary && <div data-read-block="secondary"><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} spokenWords={spokenSecondaryWords} /></div>}
           {page.keywords.length > 0 && <div data-read-block="keywords" className="mobile-block-cue">A seguir: {page.keywords.join(' · ')}</div>}
+          {nextPage && <aside className="mobile-tp-next-page" aria-label="Próxima página preparada"><span>Próxima página · {nextPage.label}</span><strong>{nextPage.title}</strong><p>{nextPage.text}</p></aside>}
+          {nextStory && <aside className="mobile-tp-next-story" aria-label="Próxima matéria"><span>Próxima matéria</span><strong>{nextStory.headline}</strong><small>{nextStory.category} · Tom {nextStory.tone}</small></aside>}
         </div>
       </div>
 

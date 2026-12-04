@@ -34,9 +34,12 @@ export type AlignmentEvent = {
   manualHold?: boolean
   storyIndex?: number
   pageIndex?: number
+  storyId?: string
+  pageId?: string
   cursorWord?: number
   totalWords?: number
   matchedWords?: number
+  pageTitleMatch?: boolean
   positionPercent?: number
   eventId?: number
   originalText?: string
