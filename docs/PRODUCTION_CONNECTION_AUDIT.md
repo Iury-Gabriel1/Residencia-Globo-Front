@@ -21,7 +21,7 @@ The backend exposes `/api/health`, session state and rundown APIs, ASR status an
 
 The active backend deployment was successful and the public domain is `residencia-globo-back-production.up.railway.app`. The service uses PostgreSQL and a persistent PostgreSQL volume. The health endpoint reports HTTP 200 and database status `ok`.
 
-The active ASR provider is Gemini Live (`gemini-3.5-transcribe-live`), the only supported engine. It is configured through `GEMINI_API_KEY`, which is a sealed Railway variable. When the key is absent the transcription endpoints report an observable unavailable state; session synchronization is unaffected.
+The only supported ASR provider is Gemini Live (`gemini-4-live`). It is configured through `GEMINI_API_KEY`, which is a sealed Railway variable. When the key is absent the transcription endpoints report an observable unavailable state; session synchronization is unaffected. The previous `gemini-3.5-transcribe-live` model ID is not a valid Gemini Live model; the backend now migrates that legacy setting to `gemini-4-live`.
 
 ## Configuration corrections
 
@@ -31,7 +31,7 @@ The active ASR provider is Gemini Live (`gemini-3.5-transcribe-live`), the only 
 - Added the confirmed Railway HTTPS and WSS domains as frontend fallbacks.
 - Removed the production risk of relying on `localhost` when Netlify build variables are unavailable.
 - Configured `GEMINI_API_KEY` as a sealed Railway variable.
-- Configured `GEMINI_MODEL=gemini-3.5-transcribe-live`.
+- Set the Railway variable `GEMINI_MODEL=gemini-4-live` when deploying this update; the backend also migrates the previous model ID automatically.
 - Fixed Gemini PCM conversion and removed an SDK-incompatible language configuration.
 
 No secret values are stored or documented here.

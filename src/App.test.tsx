@@ -85,7 +85,7 @@ describe('App com eventos reais do backend', () => {
             activeState: 'ready',
             engines: [{
               name: 'gemini',
-              model: 'gemini-3.5-transcribe-live',
+              model: 'gemini-4-live',
               state: 'ready',
               available: true,
               detail: '',

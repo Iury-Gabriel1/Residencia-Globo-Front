@@ -7,14 +7,18 @@ class AudioProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.buffer = new Float32Array(0);
+    this.acceptingAudio = true;
     this.port.onmessage = (event) => {
       if (event.data === 'flush') {
         this.flush();
+        this.acceptingAudio = false;
+        this.port.postMessage({ type: 'flush-complete' });
       }
     };
   }
 
   process(inputs, outputs) {
+    if (!this.acceptingAudio) return true;
     const input = inputs[0];
     if (input.length > 0) {
       const channelData = input[0];
@@ -26,7 +30,8 @@ class AudioProcessor extends AudioWorkletProcessor {
       while (this.buffer.length >= 4096) {
         const chunk = this.buffer.slice(0, 4096);
         this.buffer = this.buffer.slice(4096);
-        this.port.postMessage(this.encodePcm16(chunk), [chunk.buffer]);
+        const pcm16 = this.encodePcm16(chunk);
+        this.port.postMessage(pcm16, [pcm16]);
       }
     }
     return true; // Keep processor alive
@@ -67,7 +72,8 @@ class AudioProcessor extends AudioWorkletProcessor {
 
   flush() {
     if (this.buffer.length > 0) {
-      this.port.postMessage(this.encodePcm16(this.buffer), [this.buffer.buffer]);
+      const pcm16 = this.encodePcm16(this.buffer);
+      this.port.postMessage(pcm16, [pcm16]);
       this.buffer = new Float32Array(0);
     }
   }

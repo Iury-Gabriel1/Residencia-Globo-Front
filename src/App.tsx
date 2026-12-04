@@ -212,6 +212,8 @@ function App() {
   const liveTranscriptionReadyRef = useRef(false)
   const liveTranscribingRef = useRef(false)
   const liveFinalizingRef = useRef(false)
+  const liveAudioFlushResolverRef = useRef<(() => void) | null>(null)
+  const liveAudioFlushPromiseRef = useRef<Promise<boolean> | null>(null)
   const liveStopTimerRef = useRef<number | null>(null)
   const liveReconnectTimerRef = useRef<number | null>(null)
   const liveReconnectAttemptsRef = useRef(0)
@@ -232,6 +234,7 @@ function App() {
   const liveItemTranscriptsRef = useRef<Record<string, string>>({})
   const livePendingItemIdsRef = useRef<Set<string>>(new Set())
   const liveCompletedItemIdsRef = useRef<Set<string>>(new Set())
+  const liveFailedItemIdsRef = useRef<Set<string>>(new Set())
   const liveStopWaitingForCommitRef = useRef(false)
   const liveLastEvaluatedSpeechRef = useRef('')
   const livePendingAudioRef = useRef<Array<{ type: 'append' | 'commit'; audio?: string; segmentId?: string; sequence: number }>>([])
@@ -1178,6 +1181,10 @@ function App() {
         const processor = new AudioWorkletNode(audioContext, 'audio-processor')
         
         processor.port.onmessage = (event) => {
+          if (event.data?.type === 'flush-complete') {
+            liveAudioFlushResolverRef.current?.()
+            return
+          }
           if (!liveTranscribingRef.current || !liveTranscriptionReadyRef.current) return
           const pcm16Buffer = event.data
           if (!pcm16Buffer || pcm16Buffer.byteLength === 0) return
@@ -1330,6 +1337,32 @@ function App() {
     }
   }
 
+  function flushLiveAudioCapture(): Promise<boolean> {
+    const processor = liveAudioProcessorRef.current
+    if (!processor || !('port' in processor)) return Promise.resolve(true)
+    if (liveAudioFlushPromiseRef.current) return liveAudioFlushPromiseRef.current
+
+    const flushPromise = new Promise<boolean>(resolve => {
+      const timeout = window.setTimeout(() => {
+        liveAudioFlushResolverRef.current = null
+        resolve(false)
+      }, 1000)
+      liveAudioFlushResolverRef.current = () => {
+        window.clearTimeout(timeout)
+        liveAudioFlushResolverRef.current = null
+        resolve(true)
+      }
+      processor.port.postMessage('flush')
+    })
+    liveAudioFlushPromiseRef.current = flushPromise
+    void flushPromise.finally(() => {
+      if (liveAudioFlushPromiseRef.current === flushPromise) {
+        liveAudioFlushPromiseRef.current = null
+      }
+    })
+    return flushPromise
+  }
+
   async function startLiveTranscription(preserveContext = false) {
     if (liveTranscribingRef.current) return
     if (liveFinalizing) {
@@ -1363,6 +1396,7 @@ function App() {
     })
     livePendingItemIdsRef.current.clear()
     liveCompletedItemIdsRef.current.clear()
+    liveFailedItemIdsRef.current.clear()
     if (!preserveContext) livePendingAudioRef.current = []
     liveCurrentSegmentIdRef.current = createLiveSegmentId()
     liveStopWaitingForCommitRef.current = false
@@ -1505,10 +1539,15 @@ function App() {
             (liveItemTranscriptsRef.current[message.item_id] ?? '') + message.delta
           updateLiveTranscriptAlignment()
         } else if (message.type === 'conversation.item.input_audio_transcription.completed' && message.item_id && typeof message.transcript === 'string') {
+          const transcriptionFailed = liveFailedItemIdsRef.current.delete(message.item_id)
           liveItemTranscriptsRef.current[message.item_id] = message.transcript
-          setLiveFollowState(message.transcript.trim() ? 'ACOMPANHANDO' : 'AGUARDANDO_FALA')
+          setLiveFollowState(
+            message.transcript.trim() && !transcriptionFailed ? 'ACOMPANHANDO' : 'AGUARDANDO_FALA'
+          )
           setLiveTranscriptionStatus(
-            message.transcript.trim()
+            transcriptionFailed
+              ? 'O Gemini não retornou uma transcrição para este trecho. Verifique a configuração do serviço e tente novamente.'
+              : message.transcript.trim()
               ? 'Transcrição recebida; acompanhando o ponto do roteiro.'
               : 'Trecho processado sem fala reconhecível. Confira o nível do microfone e tente falar mais perto.'
           )
@@ -1525,6 +1564,7 @@ function App() {
           updateLiveTranscriptAlignment()
           closeLiveSocketAfterFinalTranscription()
         } else if (message.type === 'error') {
+          if (message.item_id) liveFailedItemIdsRef.current.add(message.item_id)
           const errorMessage = message.error?.message ?? message.message
           if (message.fatal === true) {
             setLiveFollowState('ERRO')
@@ -1595,7 +1635,15 @@ function App() {
     }
   }
 
-  function stopLiveTranscription() {
+  async function stopLiveTranscription() {
+    if (!liveTranscribingRef.current && !livePausedRef.current) return
+    if (liveFinalizingRef.current) return
+    if (liveTranscribingRef.current && liveAudioProcessorRef.current) {
+      const flushed = await flushLiveAudioCapture()
+      if (!flushed) {
+        setLiveTranscriptionStatus('Não foi possível descarregar o último bloco de áudio; encerrando a captura.')
+      }
+    }
     if (!liveTranscribingRef.current && !livePausedRef.current) return
     livePausedRef.current = false
     liveReconnectAttemptsRef.current = 0
@@ -1638,7 +1686,15 @@ function App() {
     }, shouldWaitForFinalTranscription ? 180_000 : 0)
   }
 
-  function pauseLiveTranscription() {
+  async function pauseLiveTranscription() {
+    if (!liveTranscribingRef.current) return
+    if (liveFinalizingRef.current) return
+    if (liveAudioProcessorRef.current) {
+      const flushed = await flushLiveAudioCapture()
+      if (!flushed) {
+        setLiveTranscriptionStatus('Não foi possível descarregar o último bloco de áudio; encerrando a captura.')
+      }
+    }
     if (!liveTranscribingRef.current) return
     const socket = liveTranscriptionSocketRef.current
     if (liveTurnHasSpeechRef.current && liveSamplesInTurnRef.current > 0 && socket?.readyState === WebSocket.OPEN) {
