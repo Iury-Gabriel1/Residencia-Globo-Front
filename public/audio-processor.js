@@ -7,6 +7,8 @@ class AudioProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.buffer = new Float32Array(0);
+    this.resampleBuffer = new Float32Array(0);
+    this.resamplePosition = 0;
     this.acceptingAudio = true;
     this.port.onmessage = (event) => {
       if (event.data === 'flush') {
@@ -39,19 +41,26 @@ class AudioProcessor extends AudioWorkletProcessor {
 
   resample(input) {
     const inputSampleRate = sampleRate;
+    if (inputSampleRate === TARGET_SAMPLE_RATE) return input;
+
     const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
-    const outputLength = Math.floor(input.length / ratio);
-    if (outputLength === 0) return new Float32Array(0);
-    
-    const output = new Float32Array(outputLength);
-    for (let i = 0; i < outputLength; i++) {
-      const sourceIndex = i * ratio;
+    const combined = this.concatBuffers(this.resampleBuffer, input);
+    const output = [];
+    let sourceIndex = this.resamplePosition;
+    while (sourceIndex + 1 < combined.length) {
       const lowerIndex = Math.floor(sourceIndex);
-      const upperIndex = Math.min(lowerIndex + 1, input.length - 1);
+      const upperIndex = lowerIndex + 1;
       const fraction = sourceIndex - lowerIndex;
-      output[i] = input[lowerIndex] * (1 - fraction) + input[upperIndex] * fraction;
+      output.push(
+        combined[lowerIndex] * (1 - fraction) + combined[upperIndex] * fraction
+      );
+      sourceIndex += ratio;
     }
-    return output;
+
+    const consumed = Math.floor(sourceIndex);
+    this.resamplePosition = sourceIndex - consumed;
+    this.resampleBuffer = combined.slice(consumed);
+    return Float32Array.from(output);
   }
 
   concatBuffers(buf1, buf2) {
@@ -71,6 +80,20 @@ class AudioProcessor extends AudioWorkletProcessor {
   }
 
   flush() {
+    if (this.resampleBuffer.length > 0) {
+      const sourceIndex = this.resamplePosition;
+      if (sourceIndex < this.resampleBuffer.length) {
+        const lowerIndex = Math.floor(sourceIndex);
+        const upperIndex = Math.min(lowerIndex + 1, this.resampleBuffer.length - 1);
+        const fraction = sourceIndex - lowerIndex;
+        const lastSample =
+          this.resampleBuffer[lowerIndex] * (1 - fraction) +
+          this.resampleBuffer[upperIndex] * fraction;
+        this.buffer = this.concatBuffers(this.buffer, new Float32Array([lastSample]));
+      }
+      this.resampleBuffer = new Float32Array(0);
+      this.resamplePosition = 0;
+    }
     if (this.buffer.length > 0) {
       const pcm16 = this.encodePcm16(this.buffer);
       this.port.postMessage(pcm16, [pcm16]);
