@@ -7,6 +7,7 @@ import { MobileTeleprompter } from './components/MobileTeleprompter'
 import { parseRundownJson } from './lib/rundown'
 import { computeSmoothScrollNext, isSpeechAdvancing, smoothPpm, type SpeechMetrics } from './lib/adaptiveScroll'
 import { anchorMatches, captureReadingAnchor, restoreReadingScroll, type ReadingAnchor } from './lib/readingAnchor'
+import { spokenProgressPosition } from './lib/spokenProgress'
 import { moveStory as moveStoryInList, reorderStoriesPages } from './lib/pageOrder'
 import './components/ScriptText.css'
 
@@ -70,6 +71,7 @@ type SpokenProgress = {
   storyIndex: number
   pageIndex: number
   cursorWord: number
+  revision: number
 }
 
 type AsrEngineStatus = {
@@ -409,6 +411,9 @@ function App() {
     onRemoteState: (remote: SharedTeleprompterState, source?: string) => {
       if (source === 'speech') {
         targetScrollPosRef.current = Math.min(1, Math.max(0, remote.scrollPosition ?? 0))
+        setSpokenProgress(current => current
+          ? { ...current, revision: current.revision + 1 }
+          : current)
       }
       applyServerState({
         selectedStory: remote.selectedStory,
@@ -424,6 +429,8 @@ function App() {
       })
     },
     onAlignment: event => {
+      const cursorWord = event.cursorWord
+      const totalWords = event.totalWords
       annotateImprovisationInScript(event)
       const isRecovering = event.confidenceLevel === 'ambiguous' || event.confidenceLevel === 'out_of_script'
       const label = isRecovering
@@ -434,18 +441,25 @@ function App() {
         kind: alignmentKind(event.intent, event.confidenceLevel)
       })
       if (
-        event.applied &&
-        typeof event.cursorWord === 'number' &&
-        typeof event.totalWords === 'number' &&
-        event.totalWords > 0 &&
-        !latestStateRef.current.operatorOverride
+        typeof cursorWord === 'number' &&
+        typeof totalWords === 'number' &&
+        totalWords > 0 &&
+        typeof event.matchedWords === 'number' &&
+        event.matchedWords >= 2 &&
+        event.confidence >= 0.55 &&
+        event.confidenceLevel !== 'ambiguous' &&
+        event.confidenceLevel !== 'out_of_script' &&
+        event.intent !== 'waiting'
       ) {
-        setSpokenProgress({
+        setSpokenProgress(current => ({
           storyIndex: event.storyIndex ?? latestStateRef.current.selectedStory,
           pageIndex: event.pageIndex ?? latestStateRef.current.pageIndex,
-          cursorWord: event.cursorWord
-        })
-        targetScrollPosRef.current = Math.min(1, Math.max(0, event.cursorWord / event.totalWords))
+          cursorWord,
+          revision: (current?.revision ?? 0) + 1
+        }))
+        if (event.applied && !latestStateRef.current.operatorOverride) {
+          targetScrollPosRef.current = Math.min(1, Math.max(0, cursorWord / totalWords))
+        }
       }
       // Uma sugestão da IA que não foi aplicada enquanto o operador está no
       // controle manual alimenta o aviso de retomada explícita (DR).
@@ -631,6 +645,21 @@ function App() {
   useEffect(() => {
     if (!isSpeechAdvancing(speechMetrics)) smoothedPresenterPpmRef.current = null
   }, [speechMetrics])
+
+  useEffect(() => {
+    if (
+      tab !== 'Apresentador' ||
+      paused ||
+      operatorOverride ||
+      spokenCursorWord === 0
+    ) return
+    const element = presenterTextRef.current
+    if (!element) return
+    const position = spokenProgressPosition(element, 'vertical')
+    if (position === null) return
+    targetScrollPosRef.current = position
+    setScrollPosition(position)
+  }, [spokenProgress, spokenCursorWord, tab, paused, operatorOverride])
 
   useEffect(() => {
     if (tab !== 'Apresentador' || paused || operatorOverride) return
@@ -1846,6 +1875,7 @@ function App() {
     progressPercent={progressPercent}
     scrollPosition={scrollPosition}
     spokenCursorWord={spokenCursorWord}
+    spokenProgressRevision={spokenProgress?.revision ?? 0}
     fontSize={fontSize}
     speed={speed}
     paused={paused}

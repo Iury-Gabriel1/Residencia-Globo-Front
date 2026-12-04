@@ -14,6 +14,7 @@ import {
   smoothPpm,
   type SpeechMetrics
 } from '../lib/adaptiveScroll'
+import { spokenProgressPosition } from '../lib/spokenProgress'
 import './MobileTeleprompter.css'
 
 type MobilePreferences = {
@@ -34,6 +35,7 @@ type Props = {
   progressPercent: number
   scrollPosition: number
   spokenCursorWord?: number
+  spokenProgressRevision?: number
   fontSize: number
   speed: number
   paused: boolean
@@ -120,6 +122,7 @@ export function MobileTeleprompter({
   progressPercent,
   scrollPosition,
   spokenCursorWord = 0,
+  spokenProgressRevision = 0,
   fontSize,
   speed,
   paused,
@@ -215,6 +218,17 @@ export function MobileTeleprompter({
     const { maximum } = scrollState(element, axis)
     scrollTo(element, axis, scrollPosition * maximum)
   }, [scrollPosition, story.id, page.id, axis, paused, operatorOverride, speechMetrics])
+
+  useEffect(() => {
+    if (!spokenCursorWord || paused || operatorOverride) return
+    const element = readingRef.current
+    if (!element) return
+    const position = spokenProgressPosition(element, axis)
+    if (position === null) return
+    latestScrollRef.current = position
+    targetScrollPropRef.current = position
+    onScrollPosition(position)
+  }, [spokenCursorWord, spokenProgressRevision, paused, operatorOverride, axis, onScrollPosition])
 
   // A referência muda somente quando conteúdo, página ou eixo mudam; rolagens não reiniciam a leitura.
   useEffect(() => {

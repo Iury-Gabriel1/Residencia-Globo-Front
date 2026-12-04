@@ -262,6 +262,38 @@ describe('App com eventos reais do backend', () => {
     expect(screen.getByRole('button', { name: 'Retomar acompanhamento da IA' })).toBeTruthy()
   })
 
+  it('marca o trecho reconhecido mesmo quando o operador mantém o controle manual', () => {
+    window.history.replaceState(null, '', '/?view=presenter')
+    render(<App />)
+    const socket = FakeWebSocket.instances[0]
+    act(() => { socket.onopen?.() })
+    act(() => { socket.emit({ type: 'welcome', state: sharedState({ operatorOverride: true }) }) })
+
+    act(() => {
+      socket.emit({
+        type: 'alignment',
+        alignment: {
+          intent: 'continuation',
+          confidence: 0.93,
+          confidenceLevel: 'high',
+          message: 'Trecho reconhecido',
+          transcript: 'A prefeitura',
+          applied: false,
+          manualHold: true,
+          storyIndex: 0,
+          pageIndex: 0,
+          cursorWord: 10,
+          totalWords: 30,
+          matchedWords: 2
+        }
+      })
+    })
+
+    expect(
+      Array.from(document.querySelectorAll('mark[data-kind="spoken-progress"]'), marker => marker.textContent).slice(-2)
+    ).toEqual(['A', 'prefeitura'])
+  })
+
   it('reordena páginas preservando a página ancorada e publica sync com a baseRevision atual', async () => {
     window.history.replaceState(null, '', '/?desktop=1')
     render(<App />)

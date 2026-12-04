@@ -36,6 +36,7 @@ export type AlignmentEvent = {
   pageIndex?: number
   cursorWord?: number
   totalWords?: number
+  matchedWords?: number
   positionPercent?: number
   eventId?: number
   originalText?: string

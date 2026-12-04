@@ -97,6 +97,47 @@ describe('teleprompter mobile do apresentador', () => {
     ).toEqual(['Primeira', 'matéria', 'Abertura', 'Boa', 'noite'])
   })
 
+  it('publica a posição exata da última palavra marcada quando a fala avança', () => {
+    const handlers = renderPresenter({ spokenCursorWord: 5 })
+    const reading = screen.getByLabelText('Texto do teleprompter')
+    const lastWord = document.querySelectorAll('mark[data-kind="spoken-progress"]')[4]
+    Object.defineProperty(reading, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(reading, 'clientHeight', { configurable: true, value: 400 })
+    vi.spyOn(reading, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 300, bottom: 400, width: 300, height: 400, x: 0, y: 0, toJSON: () => ({})
+    })
+    vi.spyOn(lastWord, 'getBoundingClientRect').mockReturnValue({
+      top: 500, left: 0, right: 60, bottom: 530, width: 60, height: 30, x: 0, y: 500, toJSON: () => ({})
+    })
+
+    handlers.rerender(<MobileTeleprompter
+      revision={1}
+      story={story}
+      page={page}
+      pageIndex={0}
+      globalPage={1}
+      totalPages={1}
+      progressPercent={35}
+      scrollPosition={0}
+      spokenCursorWord={5}
+      spokenProgressRevision={1}
+      fontSize={36}
+      speed={1}
+      paused={false}
+      operatorOverride={false}
+      speechMetrics={null}
+      onToggleReading={vi.fn()}
+      onPreviousPage={vi.fn()}
+      onNextPage={vi.fn()}
+      onMoveReadingPoint={vi.fn()}
+      onFontSize={vi.fn()}
+      onSpeed={vi.fn()}
+      onScrollPosition={handlers.onScrollPosition}
+    />)
+
+    expect(handlers.onScrollPosition).toHaveBeenLastCalledWith(0.6)
+  })
+
   it('revela controles de leitura apenas por toque e os encaminha', () => {
     const handlers = renderPresenter()
     fireEvent.pointerDown(screen.getByLabelText('Texto do teleprompter'))
