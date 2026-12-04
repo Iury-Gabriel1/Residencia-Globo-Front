@@ -35,4 +35,15 @@ describe('sanitização do roteiro', () => {
     expect(container.querySelector('script')).toBeNull()
     expect(container.innerHTML).not.toMatch(/<script/i)
   })
+
+  it('marca exatamente o prefixo de palavras confirmado pela transcrição', () => {
+    const { container } = render(
+      <ScriptText text="A prefeitura abriu novas unidades." spokenWords={2} />
+    )
+
+    expect(
+      Array.from(container.querySelectorAll('mark[data-kind="spoken-progress"]'), marker => marker.textContent)
+    ).toEqual(['A', 'prefeitura'])
+    expect(container.textContent).toBe('A prefeitura abriu novas unidades.')
+  })
 })

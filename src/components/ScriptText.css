@@ -13,6 +13,16 @@
   padding: 0 0.06em;
 }
 
+.script-content mark[data-kind="spoken-progress"],
+.mobile-block-title mark[data-kind="spoken-progress"],
+.presenter-rundown-title mark[data-kind="spoken-progress"] {
+  color: inherit;
+  background: #347b4a;
+  box-shadow: 0 0 0 1px #61c27a;
+  border-radius: 3px;
+  box-decoration-break: clone;
+}
+
 .improvisation-annotation {
   display: inline-block;
   width: 7px;

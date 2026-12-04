@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { Page, Story } from '../types/script'
-import { ScriptText } from './ScriptText'
+import { countScriptWords, ScriptText } from './ScriptText'
 import {
   anchorMatches,
   captureReadingAnchor,
@@ -33,6 +33,7 @@ type Props = {
   totalPages: number
   progressPercent: number
   scrollPosition: number
+  spokenCursorWord?: number
   fontSize: number
   speed: number
   paused: boolean
@@ -118,6 +119,7 @@ export function MobileTeleprompter({
   totalPages,
   progressPercent,
   scrollPosition,
+  spokenCursorWord = 0,
   fontSize,
   speed,
   paused,
@@ -358,6 +360,12 @@ export function MobileTeleprompter({
     maxWidth: axis === 'horizontal' ? 'none' : `${preferences.readingWidth}%`,
     '--tp-reading-width': `${preferences.readingWidth}vw`
   }
+  const titleWords = countScriptWords(`${story.headline} ${page.title}`)
+  const bodyWords = countScriptWords(page.text)
+  const secondaryWords = countScriptWords(page.secondary ?? '')
+  const spokenTitleWords = clamp(spokenCursorWord, 0, titleWords)
+  const spokenBodyWords = clamp(spokenCursorWord - titleWords, 0, bodyWords)
+  const spokenSecondaryWords = clamp(spokenCursorWord - titleWords - bodyWords, 0, secondaryWords)
 
   return (
     <main
@@ -385,9 +393,11 @@ export function MobileTeleprompter({
         aria-label="Texto do teleprompter"
       >
         <div className="mobile-tp-copy" style={readingStyle}>
-          <div data-read-block="headline" className="mobile-block-title">{story.headline} · {page.title}</div>
-          <div data-read-block="body"><ScriptText className="script-content" html={page.bodyHtml} text={page.text} /></div>
-          {page.secondary && <div data-read-block="secondary"><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} /></div>}
+          <div data-read-block="headline" className="mobile-block-title">
+            <ScriptText text={`${story.headline} · ${page.title}`} spokenWords={spokenTitleWords} />
+          </div>
+          <div data-read-block="body"><ScriptText className="script-content" html={page.bodyHtml} text={page.text} spokenWords={spokenBodyWords} /></div>
+          {page.secondary && <div data-read-block="secondary"><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} spokenWords={spokenSecondaryWords} /></div>}
           {page.keywords.length > 0 && <div data-read-block="keywords" className="mobile-block-cue">A seguir: {page.keywords.join(' · ')}</div>}
         </div>
       </div>

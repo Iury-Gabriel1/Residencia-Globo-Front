@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import storyData from './data/stories.json'
 import { useTeleprompterSync, type AlignmentEvent, type SharedTeleprompterState } from './realtime/useTeleprompterSync'
 import type { RealtimeState, Story } from './types/script'
-import { clearScriptMarkings, ScriptEditor, scriptTextFromHtml, ScriptText } from './components/ScriptText'
+import { clearScriptMarkings, countScriptWords, ScriptEditor, scriptTextFromHtml, ScriptText } from './components/ScriptText'
 import { MobileTeleprompter } from './components/MobileTeleprompter'
 import { parseRundownJson } from './lib/rundown'
 import { computeSmoothScrollNext, isSpeechAdvancing, smoothPpm, type SpeechMetrics } from './lib/adaptiveScroll'
@@ -64,6 +64,12 @@ type SpeechEvent = {
   nextText?: string
   status?: string
   createdAt?: string | null
+}
+
+type SpokenProgress = {
+  storyIndex: number
+  pageIndex: number
+  cursorWord: number
 }
 
 type AsrEngineStatus = {
@@ -283,6 +289,7 @@ function App() {
   const [classificationSaved, setClassificationSaved] = useState(true)
   const [operatorOverride, setOperatorOverride] = useState(false)
   const [speechMetrics, setSpeechMetrics] = useState<SpeechMetrics | null>(null)
+  const [spokenProgress, setSpokenProgress] = useState<SpokenProgress | null>(null)
   const [pendingAiSuggestion, setPendingAiSuggestion] = useState(false)
   const [resumeAiStatus, setResumeAiStatus] = useState('')
   const presenterTextRef = useRef<HTMLDivElement>(null)
@@ -433,6 +440,11 @@ function App() {
         event.totalWords > 0 &&
         !latestStateRef.current.operatorOverride
       ) {
+        setSpokenProgress({
+          storyIndex: event.storyIndex ?? latestStateRef.current.selectedStory,
+          pageIndex: event.pageIndex ?? latestStateRef.current.pageIndex,
+          cursorWord: event.cursorWord
+        })
         targetScrollPosRef.current = Math.min(1, Math.max(0, event.cursorWord / event.totalWords))
       }
       // Uma sugestão da IA que não foi aplicada enquanto o operador está no
@@ -608,6 +620,13 @@ function App() {
   const story = editorialStories[selectedStory]
   const page = story.pages[Math.min(pageIndex, story.pages.length - 1)]
   const nextPageInStory = story.pages[pageIndex + 1] ?? null
+  const spokenCursorWord =
+    spokenProgress?.storyIndex === selectedStory && spokenProgress.pageIndex === pageIndex
+      ? spokenProgress.cursorWord
+      : 0
+  const presenterTitleWords = countScriptWords(`${story.headline} ${page.title}`)
+  const presenterBodyWords = countScriptWords(page.text)
+  const presenterSecondaryWords = countScriptWords(page.secondary ?? '')
 
   useEffect(() => {
     if (!isSpeechAdvancing(speechMetrics)) smoothedPresenterPpmRef.current = null
@@ -1826,6 +1845,7 @@ function App() {
     totalPages={totalPages}
     progressPercent={progressPercent}
     scrollPosition={scrollPosition}
+    spokenCursorWord={spokenCursorWord}
     fontSize={fontSize}
     speed={speed}
     paused={paused}
@@ -2184,9 +2204,9 @@ function App() {
         </section>
         <div className={`presenter-reading ${preferences.highContrast ? 'high-contrast-reading' : ''}`} ref={presenterTextRef} onScroll={handlePresenterScroll} aria-label="Texto do teleprompter" tabIndex={0} style={{ backgroundColor: preferences.highContrast ? '#000000' : preferences.backgroundColor, color: preferences.highContrast ? '#ffffff' : preferences.textColor, fontFamily: preferences.fontFamily, borderColor: preferences.highContrast ? '#ffffff' : undefined }}>
           <div className="presenter-reading-inner">
-            <div className="presenter-rundown-title" style={{ fontSize: `${fontSize}px` }}>{story.headline} · {page.title}</div>
-            <div className="presenter-copy" style={{ fontSize: `${fontSize}px` }}><ScriptText className="script-content" html={page.bodyHtml} text={page.text} /></div>
-            {page.secondary && <div className="presenter-copy" style={{ fontSize: `${fontSize}px` }}><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} /></div>}
+            <div className="presenter-rundown-title" style={{ fontSize: `${fontSize}px` }}><ScriptText text={`${story.headline} · ${page.title}`} spokenWords={Math.min(spokenCursorWord, presenterTitleWords)} /></div>
+            <div className="presenter-copy" style={{ fontSize: `${fontSize}px` }}><ScriptText className="script-content" html={page.bodyHtml} text={page.text} spokenWords={Math.max(0, Math.min(presenterBodyWords, spokenCursorWord - presenterTitleWords))} /></div>
+            {page.secondary && <div className="presenter-copy" style={{ fontSize: `${fontSize}px` }}><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} spokenWords={Math.max(0, Math.min(presenterSecondaryWords, spokenCursorWord - presenterTitleWords - presenterBodyWords))} /></div>}
             {page.keywords.length > 0 && <p className="presenter-cue">Próximas referências: {page.keywords.join(' · ')}</p>}
             {nextPageInStory && (
               <div className={`presenter-next-page-prep ${scrollPosition >= 0.68 ? 'ready' : ''}`} aria-label="Próxima página preparada">

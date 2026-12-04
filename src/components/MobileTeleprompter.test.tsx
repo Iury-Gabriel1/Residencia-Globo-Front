@@ -89,6 +89,14 @@ describe('teleprompter mobile do apresentador', () => {
     expect(screen.queryByRole('navigation', { name: 'Navegação principal' })).toBeNull()
   })
 
+  it('destaca a fala até a palavra alinhada no texto do teleprompter', () => {
+    renderPresenter({ spokenCursorWord: 5 })
+
+    expect(
+      Array.from(document.querySelectorAll('mark[data-kind="spoken-progress"]'), marker => marker.textContent)
+    ).toEqual(['Primeira', 'matéria', 'Abertura', 'Boa', 'noite'])
+  })
+
   it('revela controles de leitura apenas por toque e os encaminha', () => {
     const handlers = renderPresenter()
     fireEvent.pointerDown(screen.getByLabelText('Texto do teleprompter'))

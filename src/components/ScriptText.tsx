@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 
 type Format = 'highlight' | 'covered'
-type ScriptTextProps = { html?: string; text: string; className?: string }
+type ScriptTextProps = { html?: string; text: string; className?: string; spokenWords?: number }
 type ScriptEditorProps = {
   label: string
   html?: string
@@ -65,6 +65,45 @@ export function scriptTextFromHtml(value: string) {
   return Array.from(parsed.body.childNodes, text).join('').replace(/\n+$/, '')
 }
 
+export function countScriptWords(value: string) {
+  return value.match(/[\p{L}\p{N}_]+/gu)?.length ?? 0
+}
+
+function markSpokenPrefix(html: string, wordCount: number) {
+  let remaining = Math.max(0, Math.floor(wordCount))
+  if (!remaining) return html
+
+  const parsed = new DOMParser().parseFromString(html, 'text/html')
+  const walker = document.createTreeWalker(parsed.body, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
+  while (walker.nextNode()) textNodes.push(walker.currentNode as Text)
+
+  for (const textNode of textNodes) {
+    const value = textNode.textContent ?? ''
+    const matches = Array.from(value.matchAll(/[\p{L}\p{N}_]+/gu))
+    if (!matches.length) continue
+
+    const fragment = document.createDocumentFragment()
+    let offset = 0
+    for (const match of matches) {
+      if (remaining === 0) break
+      const start = match.index ?? 0
+      const token = match[0]
+      if (start > offset) fragment.append(value.slice(offset, start))
+      const marker = document.createElement('mark')
+      marker.dataset.kind = 'spoken-progress'
+      marker.textContent = token
+      fragment.append(marker)
+      offset = start + token.length
+      remaining -= 1
+    }
+    if (offset < value.length) fragment.append(value.slice(offset))
+    textNode.parentNode?.replaceChild(fragment, textNode)
+    if (remaining === 0) break
+  }
+  return parsed.body.innerHTML
+}
+
 function unwrapNode(node: Element) {
   const parent = node.parentNode
   if (!parent) return
@@ -79,9 +118,10 @@ export function clearScriptMarkings(html: string) {
   return sanitizeScriptHtml(parsed.body.innerHTML)
 }
 
-export function ScriptText({ html, text, className }: ScriptTextProps) {
+export function ScriptText({ html, text, className, spokenWords = 0 }: ScriptTextProps) {
   const safeHtml = sanitizeScriptHtml(html ?? escapeHtml(text).replace(/\n/g, '<br>'))
-  return <div className={className} dangerouslySetInnerHTML={{ __html: safeHtml }} />
+  const renderedHtml = markSpokenPrefix(safeHtml, spokenWords)
+  return <div className={className} dangerouslySetInnerHTML={{ __html: renderedHtml }} />
 }
 
 export function ScriptEditor({ label, html, text, onChange, onClearPage, onClearStory, onClearRundown, onBeforeClearSelection, onUndo, onRedo }: ScriptEditorProps) {
