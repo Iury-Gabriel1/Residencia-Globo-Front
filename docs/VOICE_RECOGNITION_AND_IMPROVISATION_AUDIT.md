@@ -2,9 +2,9 @@
 
 ## Original failure
 
-The live client captured PCM correctly only after the WebSocket session was initialized, but the default production ASR path depended on a model that was not preloaded. ASR commits could therefore be slow or unavailable on the first attempt. The frontend also did not expose Gemini as a live option and did not distinguish all ASR states.
+The live client captures PCM independently from transcription. ASR commits open a short-lived Gemini Live session per segment, so a failure only affects that segment and never stops the microphone.
 
-The improvisation comparison was too coarse: every recognized segment could be persisted, and low-confidence mismatches could be misclassified. Partial transcript updates could also create duplicate event rows.
+The improvisation comparison uses contextual alignment: only meaningful deviations are persisted, and low-confidence mismatches are not misclassified. Partial transcript updates update the existing event instead of creating duplicate rows.
 
 ## Capture findings
 
@@ -18,19 +18,19 @@ The improvisation comparison was too coarse: every recognized segment could be p
 
 ## ASR findings
 
-- Faster Whisper is effective on Railway with a real Portuguese audio fixture.
-- Faster Whisper is now preloaded through `ASR_PRELOAD=1`.
-- Gemini is available as an explicit live/file model.
-- Nemotron remains available only when local weights are complete.
-- ASR failures are reported as errors and do not create improvisation events.
+- Gemini Live is the only ASR provider for both live and file transcription.
+- The backend decodes uploaded files locally with PyAV before sending audio to Gemini.
+- Microphone capture and the transcription WebSocket stay active when a segment fails.
+- Scroll starts automatically only after a stable, high-confidence contextual match to the script.
 
 ## Corrections
 
-- Added explicit Gemini model selection in the frontend.
+- Added explicit Gemini-only engine status and removed the model selector.
 - Added production-safe microphone constraints and disconnection handling.
-- Enabled Faster Whisper preload on Railway.
+- Isolated per-segment transcription failures without stopping capture.
 - Fixed Gemini PCM conversion and SDK configuration compatibility.
 - Improved contextual alignment for natural wording variation versus real additions.
+- Gated automatic scroll start on stable, high-confidence matches.
 - Changed persistence to store only meaningful deviation events:
   `improvisation`, `omission`, `repetition`, `page_change`, `story_change` and `resumption`.
 - Added deduplicating updates for repeated or progressively updated segments.
@@ -45,12 +45,11 @@ Speech events remain in the existing `teleprompter_speech_events` PostgreSQL tab
 
 ## Validation
 
-- Backend tests: 30 passed, 1 skipped.
-- Frontend tests: 46 passed.
+- Backend tests: 49 passed.
+- Frontend tests: 53 passed.
 - Frontend production build: passed.
-- Real Faster Whisper audio test: HTTP 200 with recognized Portuguese text.
-- Gemini status: available with HTTP 200 transcription call on a production fixture.
-- CORS and WSS integration: confirmed.
+- Gemini status endpoint reports the single Gemini engine in automated tests.
+- No real Gemini transcription or physical-microphone audio test was possible here (`GEMINI_API_KEY` is absent in this environment).
 
 ## Pending validation
 

@@ -80,17 +80,17 @@ describe('App com eventos reais do backend', () => {
         return {
           ok: true,
           json: async () => ({
-            configured: 'auto',
-            active: 'faster-whisper',
+            configured: 'gemini',
+            active: 'gemini',
             activeState: 'ready',
             engines: [{
-              name: 'faster-whisper',
-              model: 'small',
+              name: 'gemini',
+              model: 'gemini-3.5-transcribe-live',
               state: 'ready',
               available: true,
               detail: '',
               sampleRate: 16000,
-              supportsTokenStreaming: false
+              supportsTokenStreaming: true
             }],
             activeStreams: []
           })
@@ -121,7 +121,7 @@ describe('App com eventos reais do backend', () => {
     render(<App />)
 
     expect(screen.getAllByRole('button', { name: 'Acompanhamento de fala' }).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Acompanhamento desativado/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Microfone desligado/i).length).toBeGreaterThan(0)
   })
 
   it('abre diretamente o teleprompter mobile somente leitura quando solicitado pela URL', () => {

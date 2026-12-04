@@ -46,7 +46,7 @@ Preferências visuais e estado de apresentação permanecem no dispositivo; rote
 - **Improvisos**: eventos reais de fala com confiança, filtro por matéria, revisão e exportação.
 - **Teleprompter**: leitura ampliada com atalhos de teclado.
 
-O seletor de ASR permite `whisper` (fallback local) e `nemotron` (streaming cache-aware quando os pesos e dependências existem). O status de cada engine é exibido no painel.
+O reconhecimento de voz usa exclusivamente o Gemini Live. O painel mostra o estado do provedor e mantém a captura do microfone ativa mesmo quando um trecho falha; a rolagem automática só começa após o backend confirmar um alinhamento contextual forte.
 
 ## Testes e build
 

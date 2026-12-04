@@ -21,7 +21,7 @@ The backend exposes `/api/health`, session state and rundown APIs, ASR status an
 
 The active backend deployment was successful and the public domain is `residencia-globo-back-production.up.railway.app`. The service uses PostgreSQL and a persistent PostgreSQL volume. The health endpoint reports HTTP 200 and database status `ok`.
 
-The active ASR engine is `faster-whisper`, in `uninitialized` state. The Nemotron and Gemini engines are not initialized: Nemotron has no available local runtime in the audited state, and `GEMINI_API_KEY` is absent. These conditions do not affect database-backed session synchronization.
+The active ASR provider is Gemini Live (`gemini-3.5-transcribe-live`), the only supported engine. It is configured through `GEMINI_API_KEY`, which is a sealed Railway variable. When the key is absent the transcription endpoints report an observable unavailable state; session synchronization is unaffected.
 
 ## Configuration corrections
 
@@ -45,8 +45,8 @@ The published site is `dictaa`, linked to `Iury-Gabriel1/Residencia-Globo-Front`
 - Backend health: HTTP 200.
 - PostgreSQL health: `ok`.
 - CORS preflight for `https://dictaa.netlify.app`: HTTP 200 with explicit allowed origin.
-- Frontend tests: 46 passed.
-- Backend tests: 29 passed, 1 skipped.
+- Frontend tests: 53 passed.
+- Backend tests: 49 passed.
 - Production frontend build: successful.
 - Production bundle: contains the Railway domain fallback and no production `localhost` or loopback URL.
 - Netlify public page: HTTP 200 and HTTPS.

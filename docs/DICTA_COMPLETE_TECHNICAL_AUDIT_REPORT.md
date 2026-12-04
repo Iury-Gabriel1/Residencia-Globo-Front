@@ -2,14 +2,14 @@
 
 ## Architecture
 
-The browser captures mono PCM16 at 24 kHz and sends append/commit messages over the existing transcription WebSocket. The Railway FastAPI backend accumulates audio, applies VAD telemetry, invokes Faster Whisper or another selected engine, broadcasts transcription results, aligns speech to PostgreSQL session state and persists speech events.
+The browser captures mono PCM16 at 24 kHz and sends append/commit messages over the existing transcription WebSocket. The Railway FastAPI backend accumulates audio, applies VAD telemetry, sends each committed segment to Gemini Live (the only ASR provider), broadcasts transcription results, aligns speech to PostgreSQL session state and persists speech events.
 
 ## Findings
 
 - The general synchronization and transcription channels had independent reconnection behavior.
 - Transcription commits lacked stable replay identifiers.
 - Audio blocks could be discarded while a WebSocket was disconnected.
-- Faster Whisper used Portuguese but did not expose explicit anti-hallucination thresholds.
+- Portuguese ASR quality depended on provider-specific tuning; hallucination guards were not explicit.
 - The frontend did not persist or flush an interrupted audio queue.
 - Heartbeats were absent from the live transcription channel.
 
@@ -21,7 +21,7 @@ The browser captures mono PCM16 at 24 kHz and sends append/commit messages over 
 - Replayed pending append/commit messages after WebSocket recovery.
 - Added ASR WebSocket heartbeat (`ping`/`pong`) every 15 seconds.
 - Added jittered exponential backoff to the synchronization WebSocket.
-- Added Portuguese Faster Whisper thresholds for silence and compression anomalies.
+- Added VAD and segment-duration guards for Portuguese audio.
 
 ## Production
 
@@ -29,8 +29,8 @@ Railway and Netlify deployments remain separate. The correction is ready for dep
 
 ## Tests
 
-- Backend: 31 passed, 1 skipped.
-- Frontend: 47 passed.
+- Backend: 49 passed.
+- Frontend: 53 passed.
 - Frontend build: passed.
 - Added stable segment replay/deduplication and heartbeat backend coverage.
 
@@ -38,4 +38,4 @@ Railway and Netlify deployments remain separate. The correction is ready for dep
 
 - WER/CER cannot be reported honestly without a controlled Portuguese reference corpus.
 - Physical microphone behavior and cross-device network switching require manual production validation.
-- Gemini remains contextual/fallback rather than the primary Faster Whisper mechanism.
+- Gemini Live is the sole ASR mechanism; real microphone and Portuguese corpus validation remain pending.

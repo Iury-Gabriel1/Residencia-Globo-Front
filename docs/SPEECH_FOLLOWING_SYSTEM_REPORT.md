@@ -7,7 +7,7 @@ The live speech flow uses:
 - Browser `getUserMedia` capture.
 - Resampled mono PCM16 chunks.
 - A WSS transcription endpoint on Railway.
-- Faster Whisper, Nemotron or Gemini according to the selected model.
+- Gemini Live, the single ASR provider, with one short-lived session per committed segment.
 - WebSocket commits and progressive transcript events.
 - Backend alignment, PPM metrics and persisted speech events.
 - Existing adaptive scrolling and manual control logic.
@@ -38,15 +38,15 @@ One activation starts microphone capture and ASR setup. Silence does not end the
 
 ## Tests
 
-- Frontend suite: 46 tests passed before the UI state test addition.
-- Backend suite: 30 passed, 1 skipped.
-- Production Faster Whisper: HTTP 200 and real WSS partial/final events.
-- Production health/database/ASR: ready.
+- Frontend suite: 53 tests passed.
+- Backend suite: 49 passed.
+- Gemini-only unit/widget coverage passes without network access.
+- No real Gemini transcription or physical-microphone test was possible here (`GEMINI_API_KEY` is absent in this environment).
 - Automated browser tests cannot validate a physical microphone or a real presenter device.
 
 ## Production
 
 - Frontend: `https://dictaa.netlify.app`
 - Railway backend: `https://residencia-globo-back-production.up.railway.app`
-- Faster Whisper is preloaded in production.
+- Gemini Live connects per committed segment; there is no ASR preload and no other provider.
 - WebSocket origin and CORS validation remain required for browser sessions.

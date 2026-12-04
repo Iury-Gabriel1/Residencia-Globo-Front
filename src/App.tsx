@@ -29,6 +29,7 @@ type LiveSpeechAssessment = {
 }
 type LiveFollowState =
   | 'DESATIVADO'
+  | 'PERMISSAO'
   | 'INICIALIZANDO'
   | 'AGUARDANDO_FALA'
   | 'OUVINDO'
@@ -36,6 +37,8 @@ type LiveFollowState =
   | 'ACOMPANHANDO'
   | 'PAUSADO'
   | 'RECONEXAO'
+  | 'NEGADO'
+  | 'INDISPONIVEL'
   | 'ERRO'
 
 type SpeechEvent = {
@@ -140,14 +143,17 @@ function _encodePcm16Base64(input: Float32Array, inputSampleRate: number) {
 
 function liveFollowStateLabel(state: LiveFollowState) {
   const labels: Record<LiveFollowState, string> = {
-    DESATIVADO: 'Acompanhamento desativado',
-    INICIALIZANDO: 'Inicializando acompanhamento',
-    AGUARDANDO_FALA: 'Aguardando fala',
+    DESATIVADO: 'Microfone desligado',
+    PERMISSAO: 'Solicitando permissão do microfone',
+    INICIALIZANDO: 'Inicializando captura',
+    AGUARDANDO_FALA: 'Microfone conectado · aguardando fala',
     OUVINDO: 'Acompanhamento ativo · ouvindo',
-    RECONHECENDO: 'Reconhecendo fala',
+    RECONHECENDO: 'Processando fala',
     ACOMPANHANDO: 'Acompanhando o roteiro',
     PAUSADO: 'Acompanhamento pausado',
-    RECONEXAO: 'Reconectando acompanhamento',
+    RECONEXAO: 'Reconectando microfone',
+    NEGADO: 'Permissão do microfone negada',
+    INDISPONIVEL: 'Microfone indisponível',
     ERRO: 'Erro no acompanhamento'
   }
   return labels[state]
@@ -194,7 +200,6 @@ function App() {
   const [speechEvents, setSpeechEvents] = useState<SpeechEvent[]>([])
   const [eventsStatus, setEventsStatus] = useState('')
   const [asrStatus, setAsrStatus] = useState<AsrStatus | null>(null)
-  const [asrModel, setAsrModel] = useState<'whisper' | 'nemotron' | 'gemini'>('whisper')
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const recordingChunksRef = useRef<Blob[]>([])
@@ -1001,7 +1006,6 @@ function App() {
     try {
       const formData = new FormData()
       formData.append('audio', audioFile)
-      formData.append('model', asrModel)
       const response = await fetch(`${API_URL}/api/transcriptions`, {
         method: 'POST',
         body: formData
@@ -1280,8 +1284,20 @@ function App() {
         setLiveTranscriptionStatus(`Microfone ativo. Captura contínua com commits rápidos de até ${LIVE_AUDIO_MAX_SEGMENT_SECONDS}s.`)
       } catch (error) {
         console.error('Falha ao inicializar AudioWorklet:', error)
-        setLiveTranscriptionStatus('Não foi possível iniciar o processamento de áudio. Tente um navegador mais recente.')
         stopLiveTranscription()
+        let nextState: LiveFollowState = 'ERRO'
+        let message = 'Não foi possível iniciar o processamento de áudio. Tente um navegador mais recente.'
+        if (error instanceof DOMException) {
+          if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+            nextState = 'NEGADO'
+            message = 'Acesso ao microfone negado. Permita o uso do microfone nas configurações do navegador.'
+          } else if (error.name === 'NotFoundError' || error.name === 'NotReadableError' || error.name === 'OverconstrainedError') {
+            nextState = 'INDISPONIVEL'
+            message = 'Nenhum microfone disponível ou o dispositivo está em uso por outro aplicativo.'
+          }
+        }
+        setLiveFollowState(nextState)
+        setLiveTranscriptionStatus(message)
       }
     }
 
@@ -1325,16 +1341,17 @@ function App() {
       return
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
+      setLiveFollowState('INDISPONIVEL')
       setLiveTranscriptionStatus('Este navegador não oferece captura de áudio. Tente uma versão atualizada em HTTPS ou localhost.')
       return
     }
 
     liveTranscribingRef.current = true
     setLiveTranscribing(true)
-    setLiveFollowState('INICIALIZANDO')
+    setLiveFollowState('PERMISSAO')
     setLiveTranscript(preserveContext ? liveTranscript : '')
     setLiveInputLevel(0)
-    setLiveTranscriptionStatus('Aguardando permissão do microfone…')
+    setLiveTranscriptionStatus('Solicitando permissão do microfone…')
     if (!preserveContext) {
       liveItemOrderRef.current = []
       liveItemTranscriptsRef.current = {}
@@ -1394,9 +1411,9 @@ function App() {
         stream.getAudioTracks().forEach(track => {
           track.addEventListener('ended', () => {
             if (liveTranscribingRef.current) {
-              setLiveTranscriptionStatus('O microfone foi desconectado pelo navegador ou pelo sistema.')
-              setLiveFollowState('ERRO')
               stopLiveTranscription()
+              setLiveFollowState('INDISPONIVEL')
+              setLiveTranscriptionStatus('O microfone foi desconectado pelo navegador ou pelo sistema.')
             }
           }, { once: true })
         })
@@ -1414,7 +1431,7 @@ function App() {
         return
       }
 
-      const socketUrl = new URL(`/ws/${encodeURIComponent(sessionId)}/transcription?model=${asrModel}`, API_URL)
+      const socketUrl = new URL(`/ws/${encodeURIComponent(sessionId)}/transcription`, API_URL)
       socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:'
       const socket = new WebSocket(socketUrl)
       liveTranscriptionSocketRef.current = socket
@@ -1440,6 +1457,8 @@ function App() {
           delta?: string
           transcript?: string
           message?: string
+          code?: string
+          fatal?: boolean
           error?: { message?: string }
         }
         try {
@@ -1454,12 +1473,10 @@ function App() {
         } else if (message.type === 'session.updated' || message.type === 'transcription_session.updated') {
           if (liveTranscriptionReadyRef.current) return
           try {
-            // Inicia a captura mantendo o acompanhamento ativo quando o operador
-            // não assumiu o controle manual, permitindo rolagem guiada pela voz.
-            if (!latestStateRef.current.operatorOverride && latestStateRef.current.paused) {
-              setPaused(false)
-              realtime.sendCommand('resume', { paused: false })
-            }
+            // A captura começa independentemente da transcrição. A rolagem só é
+            // liberada depois que o backend confirmar um alinhamento confiável.
+            setLiveFollowState('AGUARDANDO_FALA')
+            setLiveTranscriptionStatus('Microfone ativo. Aguardando fala para alinhar ao roteiro…')
             setupLiveAudioCapture()
           } catch (error) {
             setLiveTranscriptionStatus(error instanceof Error ? error.message : 'Não foi possível iniciar a captura de áudio.')
@@ -1509,14 +1526,20 @@ function App() {
           closeLiveSocketAfterFinalTranscription()
         } else if (message.type === 'error') {
           const errorMessage = message.error?.message ?? message.message
-          setLiveFollowState('ERRO')
-          setLiveTranscriptionStatus(errorMessage || 'O serviço local de transcrição retornou um erro.')
-          liveTranscribingRef.current = false
-          liveFinalizingRef.current = false
-          setLiveTranscribing(false)
-          setLiveFinalizing(false)
-          releaseLiveAudio()
-          socket.close()
+          if (message.fatal === true) {
+            setLiveFollowState('ERRO')
+            setLiveTranscriptionStatus(errorMessage || 'O serviço de transcrição retornou um erro fatal.')
+            liveTranscribingRef.current = false
+            liveFinalizingRef.current = false
+            setLiveTranscribing(false)
+            setLiveFinalizing(false)
+            releaseLiveAudio()
+            socket.close()
+          } else {
+            // Falha isolada de um trecho: microfone e WebSocket continuam ativos.
+            setLiveTranscriptionStatus(errorMessage || 'Falha temporária ao transcrever o trecho; a captura continua.')
+            setLiveFollowState(current => (current === 'DESATIVADO' || current === 'PAUSADO' ? current : 'RECONHECENDO'))
+          }
         }
       }
       socket.onerror = () => setLiveTranscriptionStatus('Falha na conexão com o serviço de transcrição.')
@@ -1556,10 +1579,18 @@ function App() {
       releaseLiveAudio()
       liveTranscriptionSocketRef.current?.close()
       liveTranscriptionSocketRef.current = null
-      const message = error instanceof DOMException && error.name === 'NotAllowedError'
-        ? 'Acesso ao microfone negado. Permita o uso do microfone nas configurações do navegador.'
-        : error instanceof Error ? error.message : 'Não foi possível iniciar a transcrição em tempo real.'
-      setLiveFollowState('ERRO')
+      let nextState: LiveFollowState = 'ERRO'
+      let message = error instanceof Error ? error.message : 'Não foi possível iniciar a transcrição em tempo real.'
+      if (error instanceof DOMException) {
+        if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+          nextState = 'NEGADO'
+          message = 'Acesso ao microfone negado. Permita o uso do microfone nas configurações do navegador.'
+        } else if (error.name === 'NotFoundError' || error.name === 'NotReadableError' || error.name === 'OverconstrainedError') {
+          nextState = 'INDISPONIVEL'
+          message = 'Nenhum microfone disponível ou o dispositivo está em uso por outro aplicativo.'
+        }
+      }
+      setLiveFollowState(nextState)
       setLiveTranscriptionStatus(message)
     }
   }
@@ -1915,13 +1946,7 @@ function App() {
         <aside className="panel voice-panel">
           <h3>Transcrição de áudio</h3>
           <p className="muted">Compara os trechos reconhecidos ao roteiro e sinaliza possíveis omissões, repetições, retomadas e improvisos.</p>
-          <label>Modelo de reconhecimento
-            <select value={asrModel} disabled={liveTranscribing || transcribing} onChange={event => setAsrModel(event.target.value as 'whisper' | 'nemotron' | 'gemini')}>
-              <option value="whisper">Whisper (contingência estável)</option>
-              <option value="nemotron">Nemotron 3.5 ASR (streaming)</option>
-              <option value="gemini">Gemini Live ASR</option>
-            </select>
-          </label>
+          <p className="tiny muted">Reconhecimento de voz: Gemini Live (provedor único).</p>
           {asrStatus
             ? <div className="asr-status-list">{asrStatus.engines.map(engine =>
                 <span key={engine.name} className={`pill ${engine.available ? 'green' : 'yellow'}`}>{engine.name}: {engine.state}</span>
