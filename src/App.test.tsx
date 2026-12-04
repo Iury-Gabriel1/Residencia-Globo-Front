@@ -31,6 +31,15 @@ const speechEvent = {
   intent: 'improvisation',
   confidence: 0.82,
   transcript: 'Fala improvisada capturada de verdade pelo alinhamento.',
+  improvisedText: 'Fala improvisada capturada de verdade pelo alinhamento.',
+  previousText: 'A prefeitura anunciou hoje uma nova linha de ônibus',
+  nextText: 'que vai ligar a zona norte ao centro.',
+  pageTitle: 'Anúncio da nova linha',
+  pageLabel: 'ROTEIRO INICIAL',
+  positionPercent: 45,
+  cursorWord: 9,
+  totalWords: 20,
+  chronologicalIndex: 1,
   message: 'Fala sem correspondência forte com os roteiros carregados.',
   storyId: stories[0].id,
   pageId: stories[0].pages[0].id,
@@ -104,6 +113,7 @@ describe('App com eventos reais do backend', () => {
     render(<App />)
 
     expect(screen.getAllByLabelText('Dicta').length).toBeGreaterThan(0)
+    expect(screen.getByText('Você dita. O Dicta acompanha.')).toBeTruthy()
     expect(document.querySelector('.brand-mark')).toBeNull()
   })
 
@@ -298,5 +308,33 @@ describe('App com eventos reais do backend', () => {
     expect(takeControl.command).toBe('take_control')
     expect(takeControl.state.operatorOverride).toBe(true)
     expect(takeControl.state.paused).toBe(true)
+  })
+
+  it('exibe metadados completos e ordem cronológica na aba Improvisos e persiste revisão local', async () => {
+    window.history.replaceState(null, '', '/?desktop=1')
+    const view = render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Improvisos/ }))
+    expect(await screen.findByText(/TRECHO ANTERIOR/)).toBeTruthy()
+    expect(screen.getByText(/TRECHO POSTERIOR/)).toBeTruthy()
+    expect(screen.getByText(/45% \(palavra 9\/20\)/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Marcar como revisado/ }))
+    expect(screen.getByRole('button', { name: 'Reabrir revisão' })).toBeTruthy()
+
+    view.unmount()
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /Improvisos/ }))
+    expect(await screen.findByRole('button', { name: 'Reabrir revisão' })).toBeTruthy()
+  })
+
+  it('mostra indicadores discretos de status e próxima página preparada no modo Teleprompter', () => {
+    window.history.replaceState(null, '', '/?desktop=1')
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Teleprompter' }))
+    expect(screen.getByText('Microfone inativo')).toBeTruthy()
+    expect(screen.getByText('Rolagem pausada')).toBeTruthy()
+    expect(screen.getByLabelText('Próxima página preparada')).toBeTruthy()
   })
 })

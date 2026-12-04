@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   adaptiveScrollStep,
+  computeSmoothScrollNext,
   isSpeechAdvancing,
   normalizeSpeechMetrics,
   smoothPpm,
@@ -82,5 +83,49 @@ describe('rolagem adaptativa por métricas de fala', () => {
       axis: 'vertical'
     })
     expect(capped).toBeLessThanOrEqual(Math.max(6, 72 * 1.9 * 0.35))
+  })
+
+  it('converge suavemente para o alvo textual e para imediatamente no silêncio', () => {
+    const next = computeSmoothScrollNext({
+      current: 100,
+      target: 240,
+      maximum: 1000,
+      viewport: 400,
+      metrics: active,
+      smoothedPpm: 150,
+      speed: 1,
+      fontSize: 36,
+      elapsedMs: 50
+    })
+    expect(next).toBeGreaterThan(100)
+    expect(next).toBeLessThan(240)
+
+    // Sem fala ativa e já no alvo: não avança no silêncio
+    const stopped = computeSmoothScrollNext({
+      current: 240,
+      target: 240,
+      maximum: 1000,
+      viewport: 400,
+      metrics: { ...active, active: false, pauseMs: 1200, source: 'vad' },
+      smoothedPpm: 150,
+      speed: 1,
+      fontSize: 36,
+      elapsedMs: 50
+    })
+    expect(stopped).toBe(240)
+
+    // Limita o avanço antecipado sem confirmação do reconhecimento
+    const cappedLookahead = computeSmoothScrollNext({
+      current: 320,
+      target: 200,
+      maximum: 1000,
+      viewport: 400,
+      metrics: active,
+      smoothedPpm: 220,
+      speed: 2,
+      fontSize: 36,
+      elapsedMs: 50
+    })
+    expect(cappedLookahead).toBe(320)
   })
 })

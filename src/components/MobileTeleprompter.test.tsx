@@ -280,4 +280,60 @@ describe('teleprompter mobile do apresentador', () => {
     expect(screen.getByText(/Margem lateral/)).toBeTruthy()
     expect(screen.getByText(/Largura da leitura/)).toBeTruthy()
   })
+
+  it('acompanha atualizações remotas de scrollPosition e zera ao trocar de página', () => {
+    const view = renderPresenter({ scrollPosition: 0.25 })
+    const reading = screen.getByLabelText('Texto do teleprompter')
+    Object.defineProperty(reading, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(reading, 'clientHeight', { configurable: true, value: 400 })
+
+    view.rerender(<MobileTeleprompter
+      revision={2}
+      story={story}
+      page={page}
+      pageIndex={0}
+      globalPage={1}
+      totalPages={2}
+      progressPercent={50}
+      scrollPosition={0.5}
+      fontSize={36}
+      speed={1}
+      paused={true}
+      operatorOverride={false}
+      speechMetrics={null}
+      onToggleReading={vi.fn()}
+      onPreviousPage={vi.fn()}
+      onNextPage={vi.fn()}
+      onMoveReadingPoint={vi.fn()}
+      onFontSize={vi.fn()}
+      onSpeed={vi.fn()}
+      onScrollPosition={vi.fn()}
+    />)
+    expect(reading.scrollTop).toBe(300)
+
+    const secondPage: Page = { ...page, id: 'p2', title: 'Continuação', label: 'Bloco B' }
+    view.rerender(<MobileTeleprompter
+      revision={3}
+      story={{ ...story, pages: [page, secondPage] }}
+      page={secondPage}
+      pageIndex={1}
+      globalPage={2}
+      totalPages={2}
+      progressPercent={50}
+      scrollPosition={0}
+      fontSize={36}
+      speed={1}
+      paused={true}
+      operatorOverride={false}
+      speechMetrics={null}
+      onToggleReading={vi.fn()}
+      onPreviousPage={vi.fn()}
+      onNextPage={vi.fn()}
+      onMoveReadingPoint={vi.fn()}
+      onFontSize={vi.fn()}
+      onSpeed={vi.fn()}
+      onScrollPosition={vi.fn()}
+    />)
+    expect(reading.scrollTop).toBe(0)
+  })
 })

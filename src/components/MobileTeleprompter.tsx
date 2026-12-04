@@ -9,7 +9,7 @@ import {
   type ReadingAxis
 } from '../lib/readingAnchor'
 import {
-  adaptiveScrollStep,
+  computeSmoothScrollNext,
   isSpeechAdvancing,
   smoothPpm,
   type SpeechMetrics
@@ -136,8 +136,11 @@ export function MobileTeleprompter({
   const scrollTimerRef = useRef<number | null>(null)
   const hideTimerRef = useRef<number | null>(null)
   const latestScrollRef = useRef(scrollPosition)
+  const targetScrollPropRef = useRef(scrollPosition)
+  const lastManualScrollAtRef = useRef(0)
   const lastAutoPublishRef = useRef(0)
   const smoothedPpmRef = useRef<number | null>(null)
+  const prevPageKeyRef = useRef(`${story.id}:${page.id}`)
   const [preferences, setPreferences] = useState<MobilePreferences>(loadPreferences)
   // A tela do apresentador nasce limpa: os controles só aparecem por toque e
   // desaparecem sozinhos, sem barras permanentes nem metadados técnicos.
@@ -182,6 +185,34 @@ export function MobileTeleprompter({
       onScrollPosition(latestScrollRef.current)
     }, 250)
   }, [axis, onScrollPosition])
+
+  // Sincroniza o ponto alvo recebido do servidor/operador sem sobrescrever
+  // uma rolagem manual em andamento no dedo do apresentador.
+  useEffect(() => {
+    targetScrollPropRef.current = scrollPosition
+    const pageKey = `${story.id}:${page.id}`
+    const pageChanged = prevPageKeyRef.current !== pageKey
+    if (pageChanged) {
+      prevPageKeyRef.current = pageKey
+      latestScrollRef.current = scrollPosition
+      anchorRef.current = null
+      const element = readingRef.current
+      if (element) {
+        const { maximum } = scrollState(element, axis)
+        scrollTo(element, axis, scrollPosition * maximum)
+      }
+      return
+    }
+    latestScrollRef.current = scrollPosition
+    const element = readingRef.current
+    if (!element) return
+    if (performance.now() - lastManualScrollAtRef.current < 450) return
+    // Quando a rolagem automática ativa está rodando, o loop de 50ms converge
+    // suavemente para targetScrollPropRef.current sem saltos.
+    if (!paused && !operatorOverride && isSpeechAdvancing(speechMetrics)) return
+    const { maximum } = scrollState(element, axis)
+    scrollTo(element, axis, scrollPosition * maximum)
+  }, [scrollPosition, story.id, page.id, axis, paused, operatorOverride, speechMetrics])
 
   // A referência muda somente quando conteúdo, página ou eixo mudam; rolagens não reiniciam a leitura.
   useEffect(() => {
@@ -256,21 +287,25 @@ export function MobileTeleprompter({
     const timer = window.setInterval(() => {
       const element = readingRef.current
       if (!element) return
-      const { current, maximum } = scrollState(element, axis)
-      if (maximum <= 0 || current + (axis === 'horizontal' ? element.clientWidth : element.clientHeight) >= (axis === 'horizontal' ? element.scrollWidth : element.scrollHeight) - 1) return
+      const { current, maximum, viewport } = scrollState(element, axis)
+      if (maximum <= 0 || current >= maximum - 1) return
 
       smoothedPpmRef.current = smoothPpm(smoothedPpmRef.current, metrics.ppm)
-      const step = adaptiveScrollStep({
+      const targetPx = targetScrollPropRef.current * maximum
+      const next = computeSmoothScrollNext({
+        current,
+        target: targetPx,
+        maximum,
+        viewport,
         metrics,
         smoothedPpm: smoothedPpmRef.current,
         speed,
         fontSize,
         lineHeight: preferences.lineHeight,
-        elapsedMs: 50,
-        axis
+        elapsedMs: 50
       })
-      if (step <= 0) return
-      scrollTo(element, axis, Math.min(maximum, current + step))
+      if (Math.abs(next - current) < 0.25) return
+      scrollTo(element, axis, next)
       anchorRef.current = captureReadingAnchor(element, story.id, page.id, axis)
       const now = performance.now()
       if (now - lastAutoPublishRef.current >= 250) {
@@ -284,6 +319,7 @@ export function MobileTeleprompter({
   function handleScroll() {
     const element = readingRef.current
     if (!element) return
+    lastManualScrollAtRef.current = performance.now()
     anchorRef.current = captureReadingAnchor(element, story.id, page.id, axis)
     publishScroll(element)
     revealControls()

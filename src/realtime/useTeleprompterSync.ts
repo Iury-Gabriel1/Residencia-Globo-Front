@@ -27,14 +27,25 @@ export type SharedTeleprompterState = {
 export type AlignmentEvent = {
   intent: string
   confidence: number
+  confidenceLevel?: string
   message: string
   transcript?: string
   applied?: boolean
+  manualHold?: boolean
   storyIndex?: number
   pageIndex?: number
+  cursorWord?: number
+  totalWords?: number
+  positionPercent?: number
   eventId?: number
   originalText?: string
   spokenText?: string
+  improvisedText?: string
+  previousText?: string
+  nextText?: string
+  pageTitle?: string
+  pageLabel?: string
+  endOfPage?: boolean
 }
 
 type ServerMessage = {
@@ -53,7 +64,7 @@ type ServerMessage = {
 type Options = {
   sessionId: string
   state: SharedTeleprompterState
-  onRemoteState: (state: SharedTeleprompterState) => void
+  onRemoteState: (state: SharedTeleprompterState, source?: string) => void
   onAlignment?: (event: AlignmentEvent) => void
   onSpeechMetrics?: (metrics: SpeechMetrics) => void
   onSpeechEventDeleted?: (eventId: number) => void
@@ -179,7 +190,10 @@ export function useTeleprompterSync({ sessionId, state, onRemoteState, onAlignme
         if ((message.type === 'state' || message.type === 'command' || message.type === 'conflict') && message.state) {
           const signature = JSON.stringify(message.state)
           lastReceivedSignature.current = signature
-          if (signature !== JSON.stringify(stateRef.current)) callbackRef.current(message.state)
+          if (signature !== JSON.stringify(stateRef.current)) {
+            if (message.source !== undefined) callbackRef.current(message.state, message.source)
+            else callbackRef.current(message.state)
+          }
         }
         if (message.type === 'alignment' && message.alignment) {
           alignmentCallbackRef.current?.(message.alignment)

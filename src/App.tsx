@@ -5,7 +5,7 @@ import type { RealtimeState, Story } from './types/script'
 import { clearScriptMarkings, ScriptEditor, scriptTextFromHtml, ScriptText } from './components/ScriptText'
 import { MobileTeleprompter } from './components/MobileTeleprompter'
 import { parseRundownJson } from './lib/rundown'
-import { adaptiveScrollStep, isSpeechAdvancing, smoothPpm, type SpeechMetrics } from './lib/adaptiveScroll'
+import { computeSmoothScrollNext, isSpeechAdvancing, smoothPpm, type SpeechMetrics } from './lib/adaptiveScroll'
 import { anchorMatches, captureReadingAnchor, restoreReadingScroll, type ReadingAnchor } from './lib/readingAnchor'
 import { moveStory as moveStoryInList, reorderStoriesPages } from './lib/pageOrder'
 import './components/ScriptText.css'
@@ -17,9 +17,12 @@ const DEFAULT_PREFERENCES: ReadingPreferences = { fontFamily: 'Arial, Helvetica,
 const PREFERENCES_KEY = 'teleprompter-reading-preferences-v1'
 const API_URL = (import.meta.env.VITE_API_URL || 'https://residencia-globo-back-production.up.railway.app').replace(/\/$/, '')
 const LIVE_AUDIO_SAMPLE_RATE = 24000
-const LIVE_AUDIO_MAX_SEGMENT_SECONDS = 5
+const LIVE_AUDIO_MAX_SEGMENT_SECONDS = 3
+const LIVE_AUDIO_SILENCE_COMMIT_SECONDS = 0.45
+const LIVE_AUDIO_PAUSE_STOP_MS = 700
+const LIVE_AUDIO_QUEUE_KEY = 'dicta-live-audio-queue-v1'
+const LIVE_AUDIO_QUEUE_TTL_MS = 30_000
 
-type ScriptWord = { normalized: string; end: number }
 type LiveSpeechAssessment = {
   message: string
   kind: 'waiting' | 'match' | 'omission' | 'repetition' | 'resumption' | 'improviso'
@@ -43,8 +46,19 @@ type SpeechEvent = {
   message: string
   storyId?: string
   pageId?: string
+  storyIndex?: number | null
+  pageIndex?: number | null
+  pageTitle?: string
+  pageLabel?: string
+  cursorWord?: number | null
+  totalWords?: number | null
+  positionPercent?: number | null
+  chronologicalIndex?: number
   originalText?: string
   spokenText?: string
+  improvisedText?: string
+  previousText?: string
+  nextText?: string
   status?: string
   createdAt?: string | null
 }
@@ -77,12 +91,13 @@ function shouldStartAsPresenter() {
     window.matchMedia('(max-width: 760px), (pointer: coarse)').matches
 }
 
-function alignmentKind(intent: string): LiveSpeechAssessment['kind'] {
+function alignmentKind(intent: string, confidenceLevel?: string): LiveSpeechAssessment['kind'] {
   if (intent === 'omission') return 'omission'
   if (intent === 'repetition') return 'repetition'
   if (intent === 'resumption' || intent === 'page_change' || intent === 'story_change') return 'resumption'
   if (intent === 'improvisation') return 'improviso'
   if (intent === 'continuation') return 'match'
+  if (confidenceLevel === 'ambiguous' || confidenceLevel === 'out_of_script') return 'resumption'
   return 'waiting'
 }
 
@@ -95,58 +110,6 @@ const ASR_INTENT_LABELS: Record<string, string> = {
   improvisation: 'Improviso',
   page_change: 'Mudança de página',
   story_change: 'Mudança de matéria'
-}
-
-function getScriptWords(text: string): ScriptWord[] {
-  return Array.from(text.matchAll(/[\p{L}\p{N}]+/gu), match => ({
-    normalized: match[0].normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(),
-    end: (match.index ?? 0) + match[0].length
-  }))
-}
-
-function findScriptMatch(script: string, transcript: string, searchFrom: number) {
-  const scriptWords = getScriptWords(script)
-  const spokenWords = getScriptWords(transcript).slice(-12)
-  const longestMatch = Math.min(8, spokenWords.length)
-  if (longestMatch < 4 || scriptWords.length === 0) return null
-
-  for (let length = longestMatch; length >= 4; length--) {
-    const phrase = spokenWords.slice(-length).map(word => word.normalized)
-    const candidates: Array<{ startWord: number; word: number; totalWords: number; length: number; differences: number }> = []
-    for (let start = 0; start <= scriptWords.length - length; start++) {
-      let differences = 0
-      for (let offset = 0; offset < length; offset++) {
-        if (scriptWords[start + offset].normalized !== phrase[offset]) differences++
-      }
-      const allowedDifferences = length >= 6 ? 1 : 0
-      const endWord = start + length
-      if (differences <= allowedDifferences) {
-        candidates.push({
-          startWord: start,
-          word: endWord,
-          totalWords: scriptWords.length,
-          length,
-          differences
-        })
-      }
-    }
-    if (candidates.length === 0) continue
-    candidates.sort((left, right) => {
-      const leftBehind = left.word < searchFrom - 2
-      const rightBehind = right.word < searchFrom - 2
-      if (leftBehind !== rightBehind) return leftBehind ? 1 : -1
-      if (left.differences !== right.differences) return left.differences - right.differences
-      return Math.abs(left.startWord - searchFrom) - Math.abs(right.startWord - searchFrom)
-    })
-    const best = candidates[0]
-    return {
-      startWord: best.startWord,
-      word: best.word,
-      totalWords: best.totalWords,
-      length: best.length
-    }
-  }
-  return null
 }
 
 function encodePcm16Base64(input: Float32Array, inputSampleRate: number) {
@@ -255,6 +218,9 @@ function App() {
   const livePreRollChunksRef = useRef<Array<{ audio: string; samples: number }>>([])
   const livePreRollSamplesRef = useRef(0)
   const liveAudioLevelUpdateAtRef = useRef(0)
+  const liveVadSpeakingRef = useRef(false)
+  const liveVadSilenceSinceRef = useRef(0)
+  const liveLastVadSentStateRef = useRef<boolean | null>(null)
   const liveItemOrderRef = useRef<string[]>([])
   const liveItemTranscriptsRef = useRef<Record<string, string>>({})
   const livePendingItemIdsRef = useRef<Set<string>>(new Set())
@@ -262,26 +228,46 @@ function App() {
   const liveStopWaitingForCommitRef = useRef(false)
   const liveLastEvaluatedSpeechRef = useRef('')
   const livePendingAudioRef = useRef<Array<{ type: 'append' | 'commit'; audio?: string; segmentId?: string; sequence: number }>>([])
+  const sessionId = useMemo(() => new URLSearchParams(window.location.search).get('session') || 'demo', [])
   if (livePendingAudioRef.current.length === 0) {
     try {
-      const saved = JSON.parse(localStorage.getItem('dicta-live-audio-queue-v1') || '[]')
-      livePendingAudioRef.current = Array.isArray(saved) ? saved.slice(-250) : []
+      const rawSaved = localStorage.getItem(LIVE_AUDIO_QUEUE_KEY)
+      if (rawSaved) {
+        const parsed = JSON.parse(rawSaved) as { sessionId?: string; createdAt?: number; items?: Array<{ type: 'append' | 'commit'; audio?: string; segmentId?: string; sequence: number }> } | Array<{ type: 'append' | 'commit'; audio?: string; segmentId?: string; sequence: number }>
+        if (!Array.isArray(parsed) && parsed.sessionId === sessionId && typeof parsed.createdAt === 'number' && Date.now() - parsed.createdAt <= LIVE_AUDIO_QUEUE_TTL_MS && Array.isArray(parsed.items)) {
+          livePendingAudioRef.current = parsed.items.slice(-250)
+        } else {
+          localStorage.removeItem(LIVE_AUDIO_QUEUE_KEY)
+        }
+      }
     } catch {
       livePendingAudioRef.current = []
     }
   }
   const liveSegmentSequenceRef = useRef(0)
   const liveCurrentSegmentIdRef = useRef('')
-  const alignmentCursorRef = useRef(0)
-  const alignmentTargetRef = useRef('')
   const [speed, setSpeed] = useState(() => { try { const saved = localStorage.getItem(PREFERENCES_KEY); return saved ? Number(JSON.parse(saved).speed) || 1 : 1 } catch { return 1 } })
   const [fontSize, setFontSize] = useState(() => { try { const saved = localStorage.getItem(PREFERENCES_KEY); return saved ? Number(JSON.parse(saved).fontSize) || 36 : 36 } catch { return 36 } })
   const [preferences, setPreferences] = useState<ReadingPreferences>(() => { try { const saved = localStorage.getItem(PREFERENCES_KEY); if (saved) { const parsed = JSON.parse(saved); return { ...DEFAULT_PREFERENCES, ...parsed.preferences } } } catch { /* usa os padrões */ } return DEFAULT_PREFERENCES })
   const [showReadingSettings, setShowReadingSettings] = useState(false)
   const [draggedStoryId, setDraggedStoryId] = useState<string | null>(null)
   const [draggedPageId, setDraggedPageId] = useState<string | null>(null)
-  const [reviewedEventIds, setReviewedEventIds] = useState<number[]>([])
-  const [operatorNote, setOperatorNote] = useState('')
+  const improvReviewStorageKey = `teleprompter-improv-review-v1-${sessionId}`
+  const [reviewedEventIds, setReviewedEventIds] = useState<number[]>(() => {
+    try {
+      const saved = localStorage.getItem(`teleprompter-improv-review-v1-${new URLSearchParams(window.location.search).get('session') || 'demo'}`)
+      const parsed = saved ? JSON.parse(saved) as { reviewedEventIds?: number[] } : null
+      return Array.isArray(parsed?.reviewedEventIds) ? parsed.reviewedEventIds : []
+    } catch { return [] }
+  })
+  const [operatorNote, setOperatorNote] = useState(() => {
+    try {
+      const saved = localStorage.getItem(`teleprompter-improv-review-v1-${new URLSearchParams(window.location.search).get('session') || 'demo'}`)
+      const parsed = saved ? JSON.parse(saved) as { operatorNote?: string } : null
+      return typeof parsed?.operatorNote === 'string' ? parsed.operatorNote : ''
+    } catch { return '' }
+  })
+  const [improvOrder, setImprovOrder] = useState<'asc' | 'desc'>('asc')
   const [showExpanded, setShowExpanded] = useState(false)
   const [filter, setFilter] = useState('Todas as matérias')
   const [classificationSaved, setClassificationSaved] = useState(true)
@@ -294,6 +280,9 @@ function App() {
   const speechMetricsRef = useRef<SpeechMetrics | null>(null)
   const smoothedPresenterPpmRef = useRef<number | null>(null)
   const presenterAnchorRef = useRef<ReadingAnchor | null>(null)
+  const targetScrollPosRef = useRef(scrollPosition)
+  const lastManualScrollAtRef = useRef(0)
+  const prevPresenterPageKeyRef = useRef('')
   const lastPresenterAutoPublishRef = useRef(0)
   const latestStateRef = useRef<RealtimeState>({
     selectedStory,
@@ -306,7 +295,6 @@ function App() {
     operatorOverride,
     readingPreferences: preferences
   })
-  const sessionId = useMemo(() => new URLSearchParams(window.location.search).get('session') || 'demo', [])
 
   useEffect(() => () => {
     const recorder = mediaRecorderRef.current
@@ -361,13 +349,13 @@ function App() {
 
   function annotateImprovisationInScript(event: AlignmentEvent) {
     if (event.intent !== 'improvisation' || !event.eventId) return
-    setEditorialStories(current => current.map((story, storyIndex) =>
-      storyIndex !== (event.storyIndex ?? selectedStory)
-        ? story
+    setEditorialStories(current => current.map((itemStory, storyIdx) =>
+      storyIdx !== (event.storyIndex ?? selectedStory)
+        ? itemStory
         : {
-            ...story,
-            pages: story.pages.map((currentPage, pageIndex) => {
-              if (pageIndex !== (event.pageIndex ?? pageIndex)) return currentPage
+            ...itemStory,
+            pages: itemStory.pages.map((currentPage, pageIdx) => {
+              if (pageIdx !== (event.pageIndex ?? pageIdx)) return currentPage
               const marker = `<span class="improvisation-annotation" data-kind="improvisation" data-event-id="${event.eventId}" aria-label="Improviso: ${(event.spokenText ?? '').replace(/[<>&"]/g, '')}"></span>`
               const bodyHtml = currentPage.bodyHtml ?? ''
               if (bodyHtml.includes(`data-event-id="${event.eventId}"`)) return currentPage
@@ -390,7 +378,10 @@ function App() {
       readingPreferences: preferences,
       revision: latestStateRef.current.revision
     },
-    onRemoteState: (remote: SharedTeleprompterState) => {
+    onRemoteState: (remote: SharedTeleprompterState, source?: string) => {
+      if (source === 'speech') {
+        targetScrollPosRef.current = Math.min(1, Math.max(0, remote.scrollPosition ?? 0))
+      }
       applyServerState({
         selectedStory: remote.selectedStory,
         pageIndex: remote.pageIndex,
@@ -406,25 +397,40 @@ function App() {
     },
     onAlignment: event => {
       annotateImprovisationInScript(event)
+      const isRecovering = event.confidenceLevel === 'ambiguous' || event.confidenceLevel === 'out_of_script'
+      const label = isRecovering
+        ? 'Tentando recuperar a posição no roteiro'
+        : `${event.message} · confiança ${Math.round(event.confidence * 100)}%`
       setLiveSpeechAssessment({
-        message: `${event.message} · confiança ${Math.round(event.confidence * 100)}%`,
-        kind: alignmentKind(event.intent)
+        message: label,
+        kind: alignmentKind(event.intent, event.confidenceLevel)
       })
+      if (
+        event.applied &&
+        typeof event.cursorWord === 'number' &&
+        typeof event.totalWords === 'number' &&
+        event.totalWords > 0 &&
+        !latestStateRef.current.operatorOverride
+      ) {
+        targetScrollPosRef.current = Math.min(1, Math.max(0, event.cursorWord / event.totalWords))
+      }
       // Uma sugestão da IA que não foi aplicada enquanto o operador está no
       // controle manual alimenta o aviso de retomada explícita (DR).
-      if (event.applied === false && ['omission', 'repetition', 'resumption', 'improvisation'].includes(event.intent)) {
+      if (event.applied === false && ['omission', 'repetition', 'resumption', 'improvisation', 'page_change', 'story_change'].includes(event.intent)) {
         setPendingAiSuggestion(true)
       }
-      void refreshSpeechEvents()
+      if (event.eventId || event.intent === 'improvisation') {
+        void refreshSpeechEvents()
+      }
     },
     onSpeechMetrics: metrics => {
       speechMetricsRef.current = metrics
       setSpeechMetrics(metrics)
     },
     onSpeechEventDeleted: eventId => {
-      setEditorialStories(current => current.map(story => ({
-        ...story,
-        pages: story.pages.map(currentPage => ({
+      setEditorialStories(current => current.map(itemStory => ({
+        ...itemStory,
+        pages: itemStory.pages.map(currentPage => ({
           ...currentPage,
           bodyHtml: currentPage.bodyHtml?.replace(
             new RegExp(`<span[^>]*data-event-id="${eventId}"[^>]*></span>`, 'g'),
@@ -540,6 +546,12 @@ function App() {
   }
 
   useEffect(() => {
+    try {
+      localStorage.setItem(improvReviewStorageKey, JSON.stringify({ reviewedEventIds, operatorNote }))
+    } catch { /* armazenamento indisponível */ }
+  }, [improvReviewStorageKey, reviewedEventIds, operatorNote])
+
+  useEffect(() => {
     try { localStorage.setItem('teleprompter-editorial-stories-v1', JSON.stringify(editorialStories)) } catch { /* classificação permanece nesta sessão */ }
   }, [editorialStories])
 
@@ -574,6 +586,7 @@ function App() {
 
   const story = editorialStories[selectedStory]
   const page = story.pages[Math.min(pageIndex, story.pages.length - 1)]
+  const nextPageInStory = story.pages[pageIndex + 1] ?? null
 
   useEffect(() => {
     if (!isSpeechAdvancing(speechMetrics)) smoothedPresenterPpmRef.current = null
@@ -584,22 +597,29 @@ function App() {
     const timer = window.setInterval(() => {
       const element = presenterTextRef.current
       const metrics = speechMetricsRef.current
-      if (!element || !isSpeechAdvancing(metrics)) return
+      if (!element) return
       const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight)
-      if (maxScroll <= 0 || element.scrollTop + element.clientHeight >= element.scrollHeight - 1) return
+      if (maxScroll <= 0) return
 
-      smoothedPresenterPpmRef.current = smoothPpm(smoothedPresenterPpmRef.current, metrics.ppm)
-      const step = adaptiveScrollStep({
+      const targetPx = targetScrollPosRef.current * maxScroll
+      const advancing = isSpeechAdvancing(metrics)
+      if (!advancing && targetPx - element.scrollTop <= 1.5) return
+
+      if (advancing) smoothedPresenterPpmRef.current = smoothPpm(smoothedPresenterPpmRef.current, metrics.ppm)
+      const next = computeSmoothScrollNext({
+        current: element.scrollTop,
+        target: targetPx,
+        maximum: maxScroll,
+        viewport: element.clientHeight,
         metrics,
         smoothedPpm: smoothedPresenterPpmRef.current,
         speed,
         fontSize,
         lineHeight: 1.45,
-        elapsedMs: 50,
-        axis: 'vertical'
+        elapsedMs: 50
       })
-      if (step <= 0) return
-      element.scrollTop = Math.min(maxScroll, element.scrollTop + step)
+      if (Math.abs(next - element.scrollTop) < 0.25) return
+      element.scrollTop = next
       presenterAnchorRef.current = captureReadingAnchor(element, story.id, page.id, 'vertical')
 
       const now = performance.now()
@@ -612,12 +632,23 @@ function App() {
   }, [tab, paused, operatorOverride, speed, fontSize, selectedStory, pageIndex, story.id, page.id])
 
   useEffect(() => {
+    targetScrollPosRef.current = scrollPosition
     if (tab !== 'Apresentador') return
     const element = presenterTextRef.current
     if (!element) return
+    const pageKey = `${story.id}:${page.id}`
+    const pageChanged = prevPresenterPageKeyRef.current !== pageKey
+    if (pageChanged) {
+      prevPresenterPageKeyRef.current = pageKey
+      const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight)
+      element.scrollTop = scrollPosition * maxScroll
+      return
+    }
+    if (!paused && !operatorOverride) return
+    if (performance.now() - lastManualScrollAtRef.current < 450) return
     const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight)
     element.scrollTop = scrollPosition * maxScroll
-  }, [tab, selectedStory, pageIndex, scrollPosition, editorialStories])
+  }, [tab, selectedStory, pageIndex, scrollPosition, editorialStories, story.id, page.id, paused, operatorOverride])
 
   // Depois de uma edição editorial, o bloco/palavra sob a linha de leitura
   // vale mais do que a fração antiga de scroll. A restauração usa o eixo atual.
@@ -635,9 +666,16 @@ function App() {
   const previewStories = importStories ?? editorialStories
   const previewPageCount = previewStories.reduce((sum, item) => sum + item.pages.length, 0)
   const improvisationEvents = speechEvents.filter(event => event.intent === 'improvisation')
-  const filteredImprovisations = improvisationEvents.filter(event =>
-    filter === 'Todas as matérias' || editorialStories.some(item => item.id === event.storyId && item.headline === filter)
-  )
+  const filteredImprovisations = improvisationEvents
+    .filter(event =>
+      filter === 'Todas as matérias' || editorialStories.some(item => item.id === event.storyId && item.headline === filter)
+    )
+    .slice()
+    .sort((left, right) => {
+      const leftOrder = left.chronologicalIndex ?? left.id
+      const rightOrder = right.chronologicalIndex ?? right.id
+      return improvOrder === 'asc' ? leftOrder - rightOrder : rightOrder - leftOrder
+    })
   const globalPage = editorialStories.slice(0, selectedStory).reduce((sum, item) => sum + item.pages.length, 0) + pageIndex + 1
   const progressPercent = totalPages
     ? Math.min(100, ((globalPage - 1 + scrollPosition) / totalPages) * 100)
@@ -651,6 +689,7 @@ function App() {
     realtime.sendCommand('take_control', { operatorOverride: true, paused: true })
   }
   function handlePresenterScroll() {
+    lastManualScrollAtRef.current = performance.now()
     const element = presenterTextRef.current
     if (element) {
       presenterAnchorRef.current = captureReadingAnchor(element, story.id, page.id, 'vertical')
@@ -966,226 +1005,27 @@ function App() {
     }
   }
 
-  function currentAlignmentScript() {
-    const state = latestStateRef.current
-    const currentStory = state.editorialStories[state.selectedStory]
-    const currentPage = currentStory?.pages[state.pageIndex]
-    if (!currentStory || !currentPage) return null
-    return {
-      key: `${currentStory.id}:${currentPage.id}`,
-      text: [currentStory.headline, currentPage.title, currentPage.text, currentPage.secondary ?? ''].join(' ')
-    }
-  }
-
   function updateLiveTranscriptAlignment() {
     const itemIds = [...new Set([...liveItemOrderRef.current, ...Object.keys(liveItemTranscriptsRef.current)])]
     const transcript = itemIds.map(id => liveItemTranscriptsRef.current[id] ?? '').join(' ').trim()
     setLiveTranscript(transcript.slice(-1800))
 
-    // Com operatorOverride ativo, o alinhamento por voz não pode mover
-    // página, matéria nem posição. O operador retoma a IA explicitamente.
     if (latestStateRef.current.operatorOverride) return
-
     const spoken = liveItemTranscriptsRef.current[itemIds.at(-1) ?? '']?.trim()
-    const spokenWords = spoken ? getScriptWords(spoken) : []
     if (!spoken) return
-    if (spokenWords.length < 4) {
-      setLiveSpeechAssessment({
-        message: 'Fala reconhecida; aguardando mais palavras para identificar o trecho.',
-        kind: 'waiting'
-      })
-      return
-    }
     const speechKey = `${itemIds.at(-1)}:${spoken}`
     if (liveLastEvaluatedSpeechRef.current === speechKey) return
     liveLastEvaluatedSpeechRef.current = speechKey
 
-    const state = latestStateRef.current
-    const selectedStory = state.editorialStories[state.selectedStory]
-    if (!selectedStory) return
-
-    const makeTarget = (storyIndex: number, targetPageIndex: number) => {
-      const targetStory = state.editorialStories[storyIndex]
-      const targetPage = targetStory?.pages[targetPageIndex]
-      if (!targetStory || !targetPage) return null
-      return {
-        storyIndex,
-        pageIndex: targetPageIndex,
-        story: targetStory,
-        page: targetPage,
-        key: `${targetStory.id}:${targetPage.id}`,
-        text: [targetStory.headline, targetPage.title, targetPage.text, targetPage.secondary ?? ''].join(' ')
-      }
-    }
-
-    const currentTarget = makeTarget(state.selectedStory, state.pageIndex)
-    if (!currentTarget) return
-    if (alignmentTargetRef.current !== currentTarget.key) {
-      alignmentTargetRef.current = currentTarget.key
-      alignmentCursorRef.current = Math.floor(
-        getScriptWords(currentTarget.text).length * state.scrollPosition
-      )
-    }
-
-    const currentMatch = findScriptMatch(currentTarget.text, spoken, alignmentCursorRef.current)
-      ?? findScriptMatch(currentTarget.text, spoken, 0)
-    if (currentMatch && currentMatch.length >= 5) {
-      const readCursor = alignmentCursorRef.current
-      const repeatedBehindCursor = currentMatch.word < readCursor - 2
-      const skippedWords = currentMatch.startWord - readCursor
-      if (repeatedBehindCursor) {
-        setLiveSpeechAssessment({
-          message: `Possível repetição de um trecho já lido · ${selectedStory.headline} · ${currentTarget.page.label}`,
-          kind: 'repetition'
-        })
-      } else {
-        alignmentCursorRef.current = currentMatch.word
-        setScrollPosition(Math.min(1, currentMatch.word / currentMatch.totalWords))
-        if (skippedWords >= 8) {
-          setLiveSpeechAssessment({
-            message: `Possível omissão de cerca de ${skippedWords} palavras; retomei no trecho reconhecido · ${selectedStory.headline}`,
-            kind: 'omission'
-          })
-        } else {
-          setLiveSpeechAssessment({
-            message: `Acompanhando o roteiro · ${selectedStory.headline} · ${currentTarget.page.label}`,
-            kind: 'match'
-          })
-        }
-      }
-      return
-    }
-
-    const commonDistinctiveWords = new Set(['hoje', 'vamos', 'apresentar', 'principal', 'objetivo', 'projeto', 'pessoas', 'cidade', 'manha', 'tarde', 'noite'])
-    const spokenTail = spokenWords.slice(-6).map(word => word.normalized).filter(word => word.length >= 6)
-    let distinctiveMatch: { storyIndex: number; pageIndex: number; target: NonNullable<ReturnType<typeof makeTarget>>; wordIndex: number } | null = null
-    for (const spokenWord of spokenTail.reverse()) {
-      if (commonDistinctiveWords.has(spokenWord)) continue
-      let globalOccurrences = 0
-      let targetMatch: { storyIndex: number; pageIndex: number; target: NonNullable<ReturnType<typeof makeTarget>>; wordIndex: number } | null = null
-      for (let storyIndex = 0; storyIndex < state.editorialStories.length; storyIndex++) {
-        const targetStory = state.editorialStories[storyIndex]
-        for (let targetPageIndex = 0; targetPageIndex < targetStory.pages.length; targetPageIndex++) {
-          const target = makeTarget(storyIndex, targetPageIndex)
-          if (!target) continue
-          const targetWords = getScriptWords(target.text).map(word => word.normalized)
-          const occurrences = targetWords.reduce((count, word) => count + (word === spokenWord ? 1 : 0), 0)
-          globalOccurrences += occurrences
-          if (occurrences === 1 && !targetMatch) {
-            targetMatch = {
-              storyIndex,
-              pageIndex: targetPageIndex,
-              target,
-              wordIndex: targetWords.indexOf(spokenWord)
-            }
-          }
-        }
-      }
-      if (globalOccurrences === 1 && targetMatch) {
-        distinctiveMatch = targetMatch
-        break
-      }
-    }
-    if (distinctiveMatch) {
-      const changedTarget = distinctiveMatch.target
-      const changedFromCurrent = changedTarget.key !== currentTarget.key
-      if (changedFromCurrent) {
-        setSelectedStory(distinctiveMatch.storyIndex)
-        setPageIndex(distinctiveMatch.pageIndex)
-        alignmentTargetRef.current = changedTarget.key
-        alignmentCursorRef.current = distinctiveMatch.wordIndex + 1
-        setScrollPosition(Math.min(1, (distinctiveMatch.wordIndex + 1) / Math.max(1, getScriptWords(changedTarget.text).length)))
-        setLiveSpeechAssessment({
-          message: `Correspondência distintiva identificada · ${changedTarget.story.headline} · ${changedTarget.page.label}`,
-          kind: 'match'
-        })
-        realtime.sendCommand('select_page', {
-          selectedStory: distinctiveMatch.storyIndex,
-          pageIndex: distinctiveMatch.pageIndex,
-          scrollPosition: Math.min(1, (distinctiveMatch.wordIndex + 1) / Math.max(1, getScriptWords(changedTarget.text).length))
-        })
-        return
-      }
-    }
-
-    for (let previousPageIndex = 0; previousPageIndex < state.pageIndex; previousPageIndex++) {
-      const target = makeTarget(state.selectedStory, previousPageIndex)
-      const match = target && findScriptMatch(target.text, spoken, 0)
-      if (!target || !match || match.length < 5) continue
-      setPageIndex(target.pageIndex)
-      setScrollPosition(Math.min(1, match.word / match.totalWords))
-      alignmentTargetRef.current = target.key
-      alignmentCursorRef.current = match.word
+    // O backend é a fonte única de verdade para posição, mudança de página e
+    // consolidação de improvisos; aqui apenas sinalizamos reconhecimento ativo.
+    const wordCount = spoken.split(/\s+/).filter(Boolean).length
+    if (wordCount < 4) {
       setLiveSpeechAssessment({
-        message: `Retomada identificada · ${selectedStory.headline} · ${target.page.label}`,
-        kind: 'resumption'
+        message: 'Fala reconhecida; aguardando mais palavras para confirmar o trecho.',
+        kind: 'waiting'
       })
-      return
     }
-
-    for (let nextPageIndex = state.pageIndex + 1; nextPageIndex < selectedStory.pages.length; nextPageIndex++) {
-      const target = makeTarget(state.selectedStory, nextPageIndex)
-      const match = target && findScriptMatch(target.text, spoken, 0)
-      if (!target || !match || match.length < 5) continue
-      setPageIndex(target.pageIndex)
-      setScrollPosition(Math.min(1, match.word / match.totalWords))
-      alignmentTargetRef.current = target.key
-      alignmentCursorRef.current = match.word
-      setLiveSpeechAssessment({
-        message: `Continuação identificada · ${selectedStory.headline} · ${target.page.label}`,
-        kind: 'match'
-      })
-      return
-    }
-
-    let otherStoryMatch: {
-      storyIndex: number
-      pageIndex: number
-      story: Story
-      page: Story['pages'][number]
-      key: string
-      match: NonNullable<ReturnType<typeof findScriptMatch>>
-    } | null = null
-    for (let storyIndex = 0; storyIndex < state.editorialStories.length; storyIndex++) {
-      if (storyIndex === state.selectedStory) continue
-      const otherStory = state.editorialStories[storyIndex]
-      for (let targetPageIndex = 0; targetPageIndex < otherStory.pages.length; targetPageIndex++) {
-        const target = makeTarget(storyIndex, targetPageIndex)
-        const match = target && findScriptMatch(target.text, spoken, 0)
-        if (target && match && match.length >= 6 && (!otherStoryMatch || match.length > otherStoryMatch.match.length)) {
-          otherStoryMatch = { ...target, match }
-        }
-      }
-    }
-    if (otherStoryMatch) {
-      setSelectedStory(otherStoryMatch.storyIndex)
-      setPageIndex(otherStoryMatch.pageIndex)
-      setScrollPosition(Math.min(1, otherStoryMatch.match.word / otherStoryMatch.match.totalWords))
-      alignmentTargetRef.current = otherStoryMatch.key
-      alignmentCursorRef.current = otherStoryMatch.match.word
-      setLiveSpeechAssessment({
-        message: `Outro roteiro identificado e selecionado · ${otherStoryMatch.story.headline} · ${otherStoryMatch.page.label}`,
-        kind: 'match'
-      })
-      return
-    }
-
-    if (currentMatch) {
-      alignmentCursorRef.current = currentMatch.word
-      setScrollPosition(Math.min(1, currentMatch.word / currentMatch.totalWords))
-      setLiveSpeechAssessment({
-        message: `Trecho compatível com o roteiro selecionado · ${selectedStory.headline} · ${currentTarget.page.label}`,
-        kind: 'match'
-      })
-      return
-    }
-
-    setLiveSpeechAssessment({
-      message: spokenWords.length >= 5
-        ? 'Fala fora dos roteiros carregados · possível improviso'
-        : 'Fala reconhecida; aguardando mais palavras para identificar o trecho.',
-      kind: spokenWords.length >= 5 ? 'improviso' : 'waiting'
-    })
   }
 
   function closeLiveSocketAfterFinalTranscription() {
@@ -1218,7 +1058,11 @@ function App() {
       livePendingAudioRef.current.push(queued)
       if (livePendingAudioRef.current.length > 250) livePendingAudioRef.current.shift()
       try {
-        localStorage.setItem('dicta-live-audio-queue-v1', JSON.stringify(livePendingAudioRef.current))
+        localStorage.setItem(LIVE_AUDIO_QUEUE_KEY, JSON.stringify({
+          sessionId,
+          createdAt: Date.now(),
+          items: livePendingAudioRef.current
+        }))
       } catch {
         // A fila em memória continua ativa mesmo sem storage persistente.
       }
@@ -1262,9 +1106,38 @@ function App() {
       }
     }
     try {
-      localStorage.removeItem('dicta-live-audio-queue-v1')
+      localStorage.removeItem(LIVE_AUDIO_QUEUE_KEY)
     } catch {
       // Storage é opcional para recuperação.
+    }
+  }
+
+  function emitLiveVadState(socket: WebSocket | null, active: boolean, pauseMs: number) {
+    if (liveLastVadSentStateRef.current === active && active) return
+    liveLastVadSentStateRef.current = active
+    const current = speechMetricsRef.current
+    if (!active) {
+      const nextMetrics: SpeechMetrics = {
+        ppm: 0,
+        articulationPpm: 0,
+        pauseMs,
+        active: false,
+        source: 'vad'
+      }
+      speechMetricsRef.current = nextMetrics
+      setSpeechMetrics(nextMetrics)
+    } else if (current && current.ppm > 0 && current.source !== 'operator') {
+      const nextMetrics: SpeechMetrics = {
+        ...current,
+        pauseMs: 0,
+        active: true,
+        source: 'vad'
+      }
+      speechMetricsRef.current = nextMetrics
+      setSpeechMetrics(nextMetrics)
+    }
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'vad_state', active, pauseMs }))
     }
   }
 
@@ -1279,6 +1152,10 @@ function App() {
     const processor = audioContext.createScriptProcessor(4096, 1, 1)
     const silentGain = audioContext.createGain()
     silentGain.gain.value = 0
+    liveVadSpeakingRef.current = false
+    liveVadSilenceSinceRef.current = performance.now()
+    liveLastVadSentStateRef.current = null
+
     processor.onaudioprocess = event => {
       const input = event.inputBuffer.getChannelData(0)
       const output = event.outputBuffer.getChannelData(0)
@@ -1299,6 +1176,9 @@ function App() {
       }
 
       if (hasVoice) {
+        liveVadSpeakingRef.current = true
+        liveVadSilenceSinceRef.current = now
+        emitLiveVadState(socket, true, 0)
         setLiveFollowState('OUVINDO')
         if (!liveTurnHasSpeechRef.current) {
           for (const chunk of livePreRollChunksRef.current) {
@@ -1328,7 +1208,17 @@ function App() {
         })
         liveSamplesInTurnRef.current += encoded.samples
         liveSilenceSamplesRef.current += encoded.samples
+        const silenceMs = now - liveVadSilenceSinceRef.current
+        if (silenceMs >= LIVE_AUDIO_PAUSE_STOP_MS && liveVadSpeakingRef.current) {
+          liveVadSpeakingRef.current = false
+          emitLiveVadState(socket, false, Math.round(silenceMs))
+        }
       } else {
+        const silenceMs = now - liveVadSilenceSinceRef.current
+        if (silenceMs >= LIVE_AUDIO_PAUSE_STOP_MS && (liveVadSpeakingRef.current || speechMetricsRef.current?.active)) {
+          liveVadSpeakingRef.current = false
+          emitLiveVadState(socket, false, Math.round(silenceMs))
+        }
         livePreRollChunksRef.current.push(encoded)
         livePreRollSamplesRef.current += encoded.samples
         while (livePreRollSamplesRef.current > LIVE_AUDIO_SAMPLE_RATE * 0.3) {
@@ -1339,7 +1229,7 @@ function App() {
       }
 
       const reachedSpeechPause = liveTurnHasSpeechRef.current &&
-        liveSilenceSamplesRef.current >= LIVE_AUDIO_SAMPLE_RATE * 0.8
+        liveSilenceSamplesRef.current >= LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_SILENCE_COMMIT_SECONDS
       const reachedProgressInterval = liveSamplesInTurnRef.current >=
         LIVE_AUDIO_SAMPLE_RATE * LIVE_AUDIO_MAX_SEGMENT_SECONDS
       if (reachedSpeechPause || reachedProgressInterval) {
@@ -1365,10 +1255,10 @@ function App() {
     liveTranscriptionReadyRef.current = true
     liveReconnectAttemptsRef.current = 0
     setLiveFollowState('AGUARDANDO_FALA')
-    setLiveTranscriptionStatus(`Microfone ativo. O ponto do roteiro atualiza por trechos de até ${LIVE_AUDIO_MAX_SEGMENT_SECONDS} segundos, sem desligar o microfone.`)
+    setLiveTranscriptionStatus(`Microfone ativo. Captura contínua com commits rápidos de até ${LIVE_AUDIO_MAX_SEGMENT_SECONDS}s.`)
   }
 
-  function releaseLiveAudio() {
+  function releaseLiveAudio(keepMediaStream = false) {
     liveTranscriptionReadyRef.current = false
     const processor = liveAudioProcessorRef.current
     if (processor) {
@@ -1380,13 +1270,15 @@ function App() {
     liveAudioSourceRef.current = null
     liveAudioGainRef.current?.disconnect()
     liveAudioGainRef.current = null
-    liveAudioStreamRef.current?.getTracks().forEach(track => track.stop())
-    liveAudioStreamRef.current = null
-    setLiveInputLevel(0)
-    const audioContext = liveAudioContextRef.current
-    liveAudioContextRef.current = null
-    if (audioContext && audioContext.state !== 'closed') {
-      void audioContext.close().catch(error => console.error('Falha ao encerrar o áudio em tempo real.', error))
+    if (!keepMediaStream) {
+      liveAudioStreamRef.current?.getTracks().forEach(track => track.stop())
+      liveAudioStreamRef.current = null
+      setLiveInputLevel(0)
+      const audioContext = liveAudioContextRef.current
+      liveAudioContextRef.current = null
+      if (audioContext && audioContext.state !== 'closed') {
+        void audioContext.close().catch(error => console.error('Falha ao encerrar o áudio em tempo real.', error))
+      }
     }
   }
 
@@ -1432,46 +1324,51 @@ function App() {
     liveTurnHasSpeechRef.current = false
     livePreRollChunksRef.current = []
     livePreRollSamplesRef.current = 0
-    alignmentTargetRef.current = ''
-    alignmentCursorRef.current = 0
     if (liveStopTimerRef.current !== null) {
       window.clearTimeout(liveStopTimerRef.current)
       liveStopTimerRef.current = null
     }
 
     try {
-      let audioContext: AudioContext
-      try {
-        audioContext = new AudioContext({ sampleRate: LIVE_AUDIO_SAMPLE_RATE })
-      } catch {
-        audioContext = new AudioContext()
-      }
-      liveAudioContextRef.current = audioContext
-      void audioContext.resume().catch(error => console.error('Não foi possível iniciar o áudio do microfone.', error))
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: { ideal: LIVE_AUDIO_SAMPLE_RATE },
-          sampleSize: { ideal: 16 }
+      let audioContext = liveAudioContextRef.current
+      if (!audioContext || audioContext.state === 'closed') {
+        try {
+          audioContext = new AudioContext({ sampleRate: LIVE_AUDIO_SAMPLE_RATE })
+        } catch {
+          audioContext = new AudioContext()
         }
-      })
+        liveAudioContextRef.current = audioContext
+      }
+      void audioContext.resume().catch(error => console.error('Não foi possível iniciar o áudio do microfone.', error))
+      const existingTracks = liveAudioStreamRef.current?.getAudioTracks().filter(track => track.readyState === 'live') ?? []
+      const stream = existingTracks.length > 0
+        ? liveAudioStreamRef.current!
+        : await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            sampleRate: { ideal: LIVE_AUDIO_SAMPLE_RATE },
+            sampleSize: { ideal: 16 }
+          }
+        })
       if (!liveTranscribingRef.current) {
-        stream.getTracks().forEach(track => track.stop())
+        if (existingTracks.length === 0) stream.getTracks().forEach(track => track.stop())
         return
       }
       liveAudioStreamRef.current = stream
-      stream.getAudioTracks().forEach(track => {
-        track.addEventListener('ended', () => {
-          if (liveTranscribingRef.current) {
-            setLiveTranscriptionStatus('O microfone foi desconectado pelo navegador ou pelo sistema.')
-            setLiveFollowState('ERRO')
-            stopLiveTranscription()
-          }
-        }, { once: true })
-      })
+      if (existingTracks.length === 0) {
+        stream.getAudioTracks().forEach(track => {
+          track.addEventListener('ended', () => {
+            if (liveTranscribingRef.current) {
+              setLiveTranscriptionStatus('O microfone foi desconectado pelo navegador ou pelo sistema.')
+              setLiveFollowState('ERRO')
+              stopLiveTranscription()
+            }
+          }, { once: true })
+        })
+      }
       livePausedRef.current = false
       if (audioContext.state !== 'running') await audioContext.resume()
       if (!liveTranscribingRef.current) {
@@ -1521,19 +1418,16 @@ function App() {
         }
 
         if (message.type === 'pong') {
-          setLiveFollowState(liveTranscribingRef.current ? 'ACOMPANHANDO' : 'AGUARDANDO_FALA')
+          setLiveFollowState(current => current === 'RECONEXAO' ? (liveTranscribingRef.current ? 'AGUARDANDO_FALA' : 'PAUSADO') : current)
         } else if (message.type === 'session.updated' || message.type === 'transcription_session.updated') {
           if (liveTranscriptionReadyRef.current) return
           try {
-            const currentScript = currentAlignmentScript()
-            if (currentScript) {
-              alignmentTargetRef.current = currentScript.key
-              alignmentCursorRef.current = Math.floor(getScriptWords(currentScript.text).length * latestStateRef.current.scrollPosition)
+            // Inicia a captura mantendo o acompanhamento ativo quando o operador
+            // não assumiu o controle manual, permitindo rolagem guiada pela voz.
+            if (!latestStateRef.current.operatorOverride && latestStateRef.current.paused) {
+              setPaused(false)
+              realtime.sendCommand('resume', { paused: false })
             }
-            // A captura de voz inicia sem tomar o controle: operatorOverride
-            // continua false para permitir que a IA acompanhe a leitura.
-            setPaused(true)
-            realtime.sendCommand('pause', { paused: true })
             setupLiveAudioCapture()
           } catch (error) {
             setLiveTranscriptionStatus(error instanceof Error ? error.message : 'Não foi possível iniciar a captura de áudio.')
@@ -1550,6 +1444,13 @@ function App() {
           setLiveTranscriptionStatus(
             message.message || 'Trecho recebido. Transcrevendo localmente; aguarde o resultado…'
           )
+        } else if (message.type === 'transcription.partial' && message.delta) {
+          const activeId = liveItemOrderRef.current.at(-1) ?? liveCurrentSegmentIdRef.current
+          if (activeId) {
+            liveItemTranscriptsRef.current[activeId] =
+              (liveItemTranscriptsRef.current[activeId] ?? '') + message.delta
+            updateLiveTranscriptAlignment()
+          }
         } else if (message.type === 'conversation.item.input_audio_transcription.delta' && message.item_id && message.delta) {
           liveItemTranscriptsRef.current[message.item_id] =
             (liveItemTranscriptsRef.current[message.item_id] ?? '') + message.delta
@@ -1595,12 +1496,13 @@ function App() {
         }
         const wasActive = liveTranscribingRef.current
         liveTranscriptionSocketRef.current = null
-        releaseLiveAudio()
+        const willReconnect = wasActive && !livePausedRef.current
+        releaseLiveAudio(willReconnect)
         liveTranscribingRef.current = false
         liveFinalizingRef.current = false
         setLiveTranscribing(false)
         setLiveFinalizing(false)
-        if (wasActive && !livePausedRef.current) {
+        if (willReconnect) {
           setLiveFollowState('RECONEXAO')
           setLiveTranscriptionStatus('Conexão encerrada. Reconectando o acompanhamento automaticamente…')
           liveReconnectAttemptsRef.current = Math.min(liveReconnectAttemptsRef.current + 1, 5)
@@ -1821,7 +1723,15 @@ function App() {
 
   return <div className="app">
     <header className="topbar">
-      <div className="brand" aria-label="Dicta"><div><strong>Dicta</strong><span>Console do operador</span></div></div>
+      <div className="brand" aria-label="Dicta">
+        <div className="brand-lockup">
+          <div className="brand-title-row">
+            <strong>Dicta</strong>
+            <span>Console do operador</span>
+          </div>
+          <p className="brand-signature">Você dita. O Dicta acompanha.</p>
+        </div>
+      </div>
       <div className="top-meta"><span className="environment">SESSÃO {sessionId}</span><span className={`connection ${realtime.status === 'connected' ? 'online' : ''}`}>● {realtime.status === 'connected' ? 'Tempo real · conectado' : realtime.status === 'reconnecting' ? 'Reconectando…' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando…'}</span><button className="secondary small" onClick={openMobilePresenter}>Abrir teleprompter mobile</button></div>
     </header>
 
@@ -2041,14 +1951,17 @@ function App() {
       <div className="review-grid">
         <aside className="panel review-sidebar"><h3>Nesta sessão</h3>
           <label className="review-filter-label">Filtrar por matéria<select value={filter} onChange={e => setFilter(e.target.value)}><option>Todas as matérias</option>{editorialStories.map(s => <option key={s.id}>{s.headline}</option>)}</select></label>
+          <label className="review-filter-label">Ordem<select value={improvOrder} onChange={e => setImprovOrder(e.target.value === 'desc' ? 'desc' : 'asc')}><option value="asc">Cronológica (1 → N)</option><option value="desc">Mais recentes primeiro</option></select></label>
           {filteredImprovisations.length > 0
-            ? filteredImprovisations.map(event => {
-              const story = editorialStories.find(item => item.id === event.storyId)
+            ? filteredImprovisations.map((event, idx) => {
+              const eventStory = editorialStories.find(item => item.id === event.storyId)
+              const eventPage = eventStory?.pages.find(item => item.id === event.pageId)
               const isReviewed = reviewedEventIds.includes(event.id)
+              const orderLabel = event.chronologicalIndex ?? idx + 1
               return <div className="review-event" key={event.id}>
-                <div className="event-top"><strong>{event.createdAt ? new Date(event.createdAt).toLocaleTimeString('pt-BR') : '—'}</strong><span className={`pill ${isReviewed ? 'green' : 'yellow'}`}>{isReviewed ? 'Revisado' : 'Pendente'}</span></div>
-                <strong>{story?.headline ?? 'Matéria não identificada'}</strong>
-                <p>Evento #{event.id} · confiança {Math.round(event.confidence * 100)}%</p>
+                <div className="event-top"><strong>#{orderLabel} · {event.createdAt ? new Date(event.createdAt).toLocaleTimeString('pt-BR') : '—'}</strong><span className={`pill ${isReviewed ? 'green' : 'yellow'}`}>{isReviewed ? 'Revisado' : 'Pendente'}</span></div>
+                <strong>{eventStory?.headline ?? 'Matéria não identificada'}</strong>
+                <p>Evento #{event.id} · {event.pageLabel || eventPage?.label || 'Página'} · confiança {Math.round(event.confidence * 100)}%</p>
                 <small>{event.message}</small>
                 <button className="secondary small" onClick={() => void deleteSpeechEvent(event.id)}>Excluir</button>
               </div>
@@ -2071,13 +1984,27 @@ function App() {
             </div>
           </div>
           {filteredImprovisations.length > 0
-            ? filteredImprovisations.map(event => {
-              const story = editorialStories.find(item => item.id === event.storyId)
+            ? filteredImprovisations.map((event, idx) => {
+              const eventStory = editorialStories.find(item => item.id === event.storyId)
+              const eventPageIndex = eventStory?.pages.findIndex(item => item.id === event.pageId) ?? -1
+              const eventPage = eventPageIndex >= 0 ? eventStory?.pages[eventPageIndex] : undefined
               const isReviewed = reviewedEventIds.includes(event.id)
+              const orderLabel = event.chronologicalIndex ?? idx + 1
+              const pageDisplay = event.pageLabel || eventPage?.label || (eventPageIndex >= 0 ? `Página ${eventPageIndex + 1}` : 'Página não identificada')
+              const positionDisplay = typeof event.positionPercent === 'number'
+                ? `${Math.round(event.positionPercent)}%${typeof event.cursorWord === 'number' && typeof event.totalWords === 'number' ? ` (palavra ${event.cursorWord}/${event.totalWords})` : ''}`
+                : 'Posição aproximada indisponível'
               return <article className="panel" key={event.id}>
-                <div className="review-title"><div><h2>{story?.headline ?? 'Matéria não identificada'}</h2><p className="muted">Evento #{event.id} · {event.createdAt ? new Date(event.createdAt).toLocaleString('pt-BR') : 'horário indisponível'}</p></div><span className={`pill ${isReviewed ? 'green' : 'yellow'}`}>● {ASR_INTENT_LABELS[event.intent] ?? event.intent}</span></div>
-                {event.originalText && <div className="review-quote"><span>TRECHO ORIGINAL</span><p>“{event.originalText}”</p></div>}
-                <div className="transcript-box"><span>TRECHO TRANSCRITO · IMPROVISO</span><p>“{event.spokenText || event.transcript || event.message}”</p></div>
+                <div className="review-title"><div><h2>#{orderLabel} · {eventStory?.code ? `${eventStory.code} · ` : ''}{eventStory?.headline ?? 'Matéria não identificada'}</h2><p className="muted">Evento #{event.id} · {pageDisplay} · {event.createdAt ? new Date(event.createdAt).toLocaleString('pt-BR') : 'horário indisponível'}</p></div><span className={`pill ${isReviewed ? 'green' : 'yellow'}`}>● {ASR_INTENT_LABELS[event.intent] ?? event.intent}</span></div>
+                <div className="event-metadata">
+                  <span>ROTEIRO<strong>{eventStory?.code ?? event.storyId ?? '—'}</strong></span>
+                  <span>PÁGINA<strong>{event.pageTitle || eventPage?.title || pageDisplay}</strong></span>
+                  <span>POSIÇÃO NO ROTEIRO<strong>{positionDisplay}</strong></span>
+                  <span>ORDEM CRONOLÓGICA<strong>#{orderLabel}</strong></span>
+                </div>
+                {event.previousText ? <div className="review-quote"><span>TRECHO ANTERIOR</span><p>“{event.previousText}”</p></div> : (event.originalText && <div className="review-quote"><span>TRECHO ORIGINAL</span><p>“{event.originalText}”</p></div>)}
+                <div className="transcript-box"><span>TRECHO TRANSCRITO · IMPROVISO</span><p>“{event.improvisedText || event.spokenText || event.transcript || event.message}”</p></div>
+                {event.nextText && <div className="review-quote"><span>TRECHO POSTERIOR</span><p>“{event.nextText}”</p></div>}
                 <p className="tiny muted">Confiança do alinhamento: {Math.round(event.confidence * 100)}% · {event.message}</p>
                 <button className={isReviewed ? 'secondary' : 'primary'} onClick={() => toggleReviewedEvent(event.id)}>{isReviewed ? 'Reabrir revisão' : '✓ Marcar como revisado'}</button>
                 <button className="secondary" onClick={() => void deleteSpeechEvent(event.id)}>Excluir anotação</button>
@@ -2096,7 +2023,15 @@ function App() {
 
     {tab === 'Apresentador' && <main className="presenter-mode" style={{ backgroundColor: preferences.highContrast ? '#000000' : preferences.backgroundColor, color: preferences.highContrast ? '#ffffff' : preferences.textColor, fontFamily: preferences.fontFamily }}>
       <header className="presenter-header">
-        <div className="brand" aria-label="Dicta"><div><strong>Dicta</strong><span>Modo do apresentador</span></div></div>
+        <div className="brand" aria-label="Dicta">
+          <div className="brand-lockup">
+            <div className="brand-title-row">
+              <strong>Dicta</strong>
+              <span>Modo do apresentador</span>
+            </div>
+            <p className="brand-signature">Você dita. O Dicta acompanha.</p>
+          </div>
+        </div>
         <div className="presenter-status"><span className={`pill ${realtime.status === 'connected' ? 'green' : 'yellow'}`}>● {realtime.status === 'connected' ? 'Sincronizado em tempo real' : realtime.status === 'reconnecting' ? 'Reconectando ao servidor' : realtime.status === 'offline' ? 'Servidor indisponível' : 'Conectando ao servidor'}</span><span>Sessão {sessionId} · {story.code} · {story.headline}</span></div>
         <div className="presenter-header-actions"><label className="presenter-story-picker">Matéria<select aria-label="Selecionar matéria do roteiro" value={selectedStory} onChange={e => chooseStory(Number(e.target.value))}>{editorialStories.map((item, index) => <option key={item.id} value={index}>{item.code} · {item.headline}</option>)}</select></label><button className="secondary" onClick={() => setShowReadingSettings(value => !value)} aria-expanded={showReadingSettings} aria-controls="reading-settings">{showReadingSettings ? 'Fechar personalização' : 'Personalizar leitura'}</button><button className="secondary manual-control-button" onClick={takeManualControl}>Assumir controle</button><button className="secondary" onClick={() => setTab('Operação ao vivo')}>Voltar ao operador</button></div>
       </header>
@@ -2114,7 +2049,16 @@ function App() {
         <div className="theme-presets"><span>Temas rápidos</span><button className="secondary" onClick={() => setPreferences({ ...DEFAULT_PREFERENCES })}>Noturno</button><button className="secondary" onClick={() => setPreferences({ ...DEFAULT_PREFERENCES, backgroundColor: '#ffffff', textColor: '#172033' })}>Claro</button><button className="secondary" onClick={() => setPreferences({ ...DEFAULT_PREFERENCES, backgroundColor: '#000000', textColor: '#ffffff', highContrast: true })}>Alto contraste</button></div>
       </section>}
       <section className="presenter-stage">
-        <div className="presenter-meta"><span>{story.category.toUpperCase()} · TOM: {story.tone.toUpperCase()} · {page.label}</span><span>Página {pageIndex + 1} de {story.pages.length}</span></div>
+        <div className="presenter-meta">
+          <span>{story.category.toUpperCase()} · TOM: {story.tone.toUpperCase()} · {page.label}</span>
+          <span className="presenter-live-pills">
+            <em className={`presenter-status-chip ${liveTranscribing ? 'active' : ''}`}>{liveTranscribing ? 'Microfone ativo' : liveFollowState === 'PAUSADO' ? 'Microfone pausado' : 'Microfone inativo'}</em>
+            <em className={`presenter-status-chip ${!paused && !operatorOverride && isSpeechAdvancing(speechMetrics) ? 'active' : ''}`}>
+              {operatorOverride ? 'Controle manual' : paused ? 'Rolagem pausada' : isSpeechAdvancing(speechMetrics) ? 'Rolagem ativa' : 'Aguardando voz'}
+            </em>
+            <span>Página {pageIndex + 1} de {story.pages.length}</span>
+          </span>
+        </div>
         {story.alertLevel && story.alertLevel !== 'none' && <div className={`presenter-editorial-alert ${story.alertLevel}`} role="status"><strong>{story.category}: {story.tone}</strong><span>{story.guidance}</span></div>}
         <section className={`presenter-speech-caption ${liveSpeechAssessment.kind}`} aria-label="Fala reconhecida ao vivo" aria-live="polite">
           <div className="presenter-speech-caption-heading"><strong>FALA RECONHECIDA</strong><span>{liveFollowStateLabel(liveFollowState)}</span></div>
@@ -2131,6 +2075,13 @@ function App() {
             <div className="presenter-copy" style={{ fontSize: `${fontSize}px` }}><ScriptText className="script-content" html={page.bodyHtml} text={page.text} /></div>
             {page.secondary && <div className="presenter-copy" style={{ fontSize: `${fontSize}px` }}><ScriptText className="script-content" html={page.secondaryHtml} text={page.secondary} /></div>}
             {page.keywords.length > 0 && <p className="presenter-cue">Próximas referências: {page.keywords.join(' · ')}</p>}
+            {nextPageInStory && (
+              <div className={`presenter-next-page-prep ${scrollPosition >= 0.68 ? 'ready' : ''}`} aria-label="Próxima página preparada">
+                <span>PRÓXIMA PÁGINA PREPARADA · {nextPageInStory.label}</span>
+                <strong>{nextPageInStory.title}</strong>
+                <p>{nextPageInStory.text}</p>
+              </div>
+            )}
           </div>
         </div>
         <div className="presenter-progress-label"><span>Progresso do roteiro</span><span>{globalPage} / {totalPages} páginas</span></div>

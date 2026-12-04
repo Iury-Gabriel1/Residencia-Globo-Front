@@ -101,3 +101,73 @@ export function adaptiveScrollStep({
   const step = scaled * clamp(elapsedMs, 10, 500) / 1000
   return clamp(step, 0, Math.max(6, lineHeightPx * 0.35))
 }
+
+type TargetScrollOptions = {
+  current: number
+  target: number
+  maximum: number
+  viewport: number
+  metrics: SpeechMetrics | null | undefined
+  smoothedPpm: number | null
+  speed: number
+  fontSize: number
+  lineHeight?: number
+  elapsedMs: number
+}
+
+/**
+ * Calcula o próximo deslocamento suave combinando a posição textual reconhecida
+ * (`target`) com avanço adaptativo limitado durante a fala ativa.
+ * Evita trepidação (deadband < 1.5px), recuos involuntários e corrida no silêncio.
+ */
+export function computeSmoothScrollNext({
+  current,
+  target,
+  maximum,
+  viewport,
+  metrics,
+  smoothedPpm,
+  speed,
+  fontSize,
+  lineHeight = DEFAULT_LINE_HEIGHT,
+  elapsedMs
+}: TargetScrollOptions): number {
+  if (maximum <= 0) return 0
+  const clampedTarget = clamp(target, 0, maximum)
+  const deltaToTarget = clampedTarget - current
+
+  // Se o ponto textual reconhecido está à frente (ou muito atrás, ex.: retomada),
+  // converge suavemente sem saltos bruscos e sem oscilar por micro-diferenças.
+  if (deltaToTarget > 1.5) {
+    const catchupRate = deltaToTarget > viewport * 0.8 ? 0.38 : 0.24
+    const maxCatchup = Math.max(8, viewport * 0.45)
+    const move = Math.min(maxCatchup, Math.max(1.2, deltaToTarget * catchupRate))
+    return clamp(current + move, 0, maximum)
+  }
+
+  // Só recua visualmente quando a diferença for substancial (retomada explícita),
+  // sempre maior que a margem de lookahead para nunca oscilar contra si mesmo.
+  const lookaheadSpan = Math.max(100, viewport * 0.22)
+  const backtrackThreshold = Math.max(160, lookaheadSpan + 60, viewport * 0.4)
+  if (deltaToTarget < -backtrackThreshold) {
+    const backtrack = Math.min(Math.max(12, viewport * 0.35), Math.abs(deltaToTarget) * 0.3)
+    return clamp(current - backtrack, 0, maximum)
+  }
+
+  // Entre confirmações do reconhecimento, só avança se houver fala ativa e
+  // dentro de uma margem controlada à frente da última âncora confirmada.
+  if (!isSpeechAdvancing(metrics)) return current
+  const lookaheadLimit = clamp(clampedTarget + lookaheadSpan, 0, maximum)
+  if (current >= lookaheadLimit) return current
+
+  const step = adaptiveScrollStep({
+    metrics,
+    smoothedPpm,
+    speed,
+    fontSize,
+    lineHeight,
+    elapsedMs
+  })
+  if (step <= 0) return current
+  return clamp(Math.min(lookaheadLimit, current + step), 0, maximum)
+}
